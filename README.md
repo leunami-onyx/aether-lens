@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="docs/assets/logo.png" width="112" alt="Aether Lens logo">
-</p>
-
 <h1 align="center">Aether Lens</h1>
 
 <p align="center">
@@ -9,10 +5,10 @@
 </p>
 
 <p align="center">
-  <strong>Version 1.0</strong> · Android 8.0+ · Camera2 · Kotlin + Rust · English interface
+  <strong>Version 1.0.2</strong> · Android 8.0+ · Camera2 · Kotlin + Rust · English interface
 </p>
 
-[Changelog](CHANGELOG.md) · [License](LICENSE)
+[Download v1.0.2](https://github.com/leunami-onyx/aether-lens/releases/tag/v1.0.2) · [Changelog](CHANGELOG.md) · [License](LICENSE)
 
 ## Technical summary
 
@@ -26,7 +22,9 @@ the file match the preview.
 
 - **Manual exposure and focus controls:** focus distance with lock,
   ISO sensitivity, shutter speed, white balance presets and Kelvin
-  adjustment, and exposure compensation for automatic exposure.
+  adjustment, and exposure compensation with a reset control for
+  automatic exposure. The shutter denominator is always a
+  multiple of 2.
   Each AUTO control can be switched off with a second tap, holding
   the current value as a manual setting.
 - **Exclusive focus modes:** tap focus and manual focus are never
@@ -105,9 +103,11 @@ Requirements: JDK 21 and Android SDK platform 36.
 The debug APK is written to
 `app/build/outputs/apk/debug/app-debug.apk`.
 
-The logic core in `rust/aether-core` is written in Rust and ships
-in the APK as a native arm64 library, including the full EIS
-controller and gyroscope calibration. Diagnostics report
+The logic core in `rust/aether-core` is written in Rust. The
+release APK ships it as a native arm64 library, including the
+full EIS controller and gyroscope calibration. A source build
+must compile that library into `app/src/main/jniLibs/arm64-v8a/`
+first; without it, the Kotlin fallback below is used. Diagnostics report
 `eisNative=true` when the native path is active. When the native
 library is unavailable, the application uses an equivalent Kotlin
 fallback and reports `eisNative=false`, so the build still works
