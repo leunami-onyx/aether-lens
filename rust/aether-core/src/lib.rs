@@ -768,3 +768,310 @@ mod focus_tests {
         assert!(!focus_drifted(5.0, 5.4));
     }
 }
+
+// ---------------------------------------------------------------- EIS controller (native)
+// Full gyro EIS controller, identical behaviour to the Kotlin
+// fallback in RustEis.kt: intended-pan follow, still hysteresis
+// (enter 0.12 rad/s smoothed, exit 0.26), correction frozen
+// exactly while still at every strength, deadband, gain, cap,
+// slew, quantized correction. Kotlin only sends gyro samples
+// and receives the correction; this state machine is the one
+// that runs when the native library loads.
+
+pub struct EisController {
+    raw_x: f32,
+    raw_y: f32,
+    angle_x: f32,
+    angle_y: f32,
+    intended_x: f32,
+    intended_y: f32,
+    last_ns: i64,
+    speed_ema: f32,
+    still_seconds: f32,
+    still: bool,
+}
+
+impl EisController {
+    pub const fn new() -> Self {
+        EisController {
+            raw_x: 0.0, raw_y: 0.0, angle_x: 0.0, angle_y: 0.0,
+            intended_x: 0.0, intended_y: 0.0, last_ns: 0,
+            speed_ema: 0.0, still_seconds: 0.0, still: true,
+        }
+    }
+    pub fn reset(&mut self) { *self = EisController::new(); }
+    pub fn correction_x(&self) -> f32 { eis_quantize_correction(self.raw_x) }
+    pub fn correction_y(&self) -> f32 { eis_quantize_correction(self.raw_y) }
+
+    /// Returns true when the quantized correction changed.
+    pub fn on_gyro(&mut self, wx: f32, wy: f32, timestamp_ns: i64,
+                   strength: i32, frozen: bool) -> bool {
+        if self.last_ns == 0 { self.last_ns = timestamp_ns; return false; }
+        let dt = ((timestamp_ns - self.last_ns) as f32 / 1e9).clamp(0.0, 0.05);
+        self.last_ns = timestamp_ns;
+        if frozen || dt <= 0.0 { return false; }
+        let speed = wx.abs().max(wy.abs());
+        let ema_k = 1.0 - (-dt / 0.06f32).exp();
+        self.speed_ema += (speed - self.speed_ema) * ema_k;
+        self.angle_y += wx * dt;
+        self.angle_x += wy * dt;
+        if self.still {
+            self.intended_x = self.angle_x;
+            self.intended_y = self.angle_y;
+            if self.speed_ema > EIS_STILL_EXIT {
+                self.still = false;
+                self.still_seconds = 0.0;
+            }
+            return false;
+        }
+        if self.speed_ema < EIS_STILL_ENTER {
+            self.still_seconds += dt;
+            if self.still_seconds >= 0.08 {
+                self.still = true;
+                self.intended_x = self.angle_x;
+                self.intended_y = self.angle_y;
+                return false;
+            }
+        } else {
+            self.still_seconds = 0.0;
+        }
+        let follow = 1.0 - (-dt / 0.35f32).exp();
+        self.intended_x += (self.angle_x - self.intended_x) * follow;
+        self.intended_y += (self.angle_y - self.intended_y) * follow;
+        let before_x = self.correction_x();
+        let before_y = self.correction_y();
+        self.raw_x = eis_slew(self.raw_x,
+            eis_correction_target(self.angle_x - self.intended_x, strength), dt);
+        self.raw_y = eis_slew(self.raw_y,
+            eis_correction_target(self.angle_y - self.intended_y, strength), dt);
+        self.correction_x() != before_x || self.correction_y() != before_y
+    }
+}
+
+// ---------------------------------------------------------------- Gyro calibration (native)
+// Robust still-phone bias estimation, identical thresholds to
+// the Kotlin fallback in GyroCalibration.kt: table noise and a
+// single spike pass, sustained movement is rejected, bias is a
+// trimmed mean around the per-axis median.
+
+pub const CALIB_OK: i32 = 0;
+pub const CALIB_MOVED: i32 = 1;
+pub const CALIB_TOO_FEW: i32 = 2;
+
+fn calib_median(values: &[f32]) -> f32 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = sorted.len() / 2;
+    if sorted.len() % 2 == 1 { sorted[mid] }
+    else { (sorted[mid - 1] + sorted[mid]) / 2.0 }
+}
+
+pub fn gyro_calibrate(samples: &[[f32; 3]]) -> (i32, [f32; 3]) {
+    const LARGE_DEV: f32 = 0.10;
+    const WINDOW_SHIFT: f32 = 0.04;
+    const P95_DEV: f32 = 0.06;
+    const MAX_LARGE_FRACTION: f32 = 0.02;
+    const WINDOWS: usize = 6;
+    if samples.len() < 30 { return (CALIB_TOO_FEW, [0.0; 3]); }
+    let median = [
+        calib_median(&samples.iter().map(|s| s[0]).collect::<Vec<_>>()),
+        calib_median(&samples.iter().map(|s| s[1]).collect::<Vec<_>>()),
+        calib_median(&samples.iter().map(|s| s[2]).collect::<Vec<_>>()),
+    ];
+    let deviations: Vec<f32> = samples.iter().map(|s| {
+        (0..3).map(|a| (s[a] - median[a]).abs())
+            .fold(0.0f32, f32::max)
+    }).collect();
+    let mut sorted_dev = deviations.clone();
+    sorted_dev.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p95 = sorted_dev[((sorted_dev.len() - 1) as f32 * 0.95) as usize];
+    let large_fraction = deviations.iter().filter(|d| **d > LARGE_DEV).count() as f32
+        / deviations.len() as f32;
+    let window_size = samples.len() / WINDOWS;
+    let mut max_window_shift = 0.0f32;
+    for w in 0..WINDOWS {
+        let from = w * window_size;
+        let to = if w == WINDOWS - 1 { samples.len() } else { from + window_size };
+        let window = &samples[from..to];
+        for axis in 0..3 {
+            let wm = calib_median(&window.iter().map(|s| s[axis]).collect::<Vec<_>>());
+            max_window_shift = max_window_shift.max((wm - median[axis]).abs());
+        }
+    }
+    if max_window_shift > WINDOW_SHIFT || p95 > P95_DEV
+        || large_fraction > MAX_LARGE_FRACTION {
+        return (CALIB_MOVED, [0.0; 3]);
+    }
+    let mut bias = [0.0f32; 3];
+    for axis in 0..3 {
+        let kept: Vec<f32> = samples.iter().enumerate()
+            .filter(|(i, _)| deviations[*i] <= P95_DEV)
+            .map(|(_, s)| s[axis]).collect();
+        bias[axis] = if kept.is_empty() { median[axis] }
+            else { kept.iter().sum::<f32>() / kept.len() as f32 };
+    }
+    (CALIB_OK, bias)
+}
+
+// ---------------------------------------------------------------- EIS JNI state
+use std::sync::Mutex;
+
+static EIS_STATE: Mutex<EisController> = Mutex::new(EisController::new());
+static CALIB_SAMPLES: Mutex<Vec<[f32; 3]>> = Mutex::new(Vec::new());
+static CALIB_BIAS: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+
+#[no_mangle]
+pub extern "C" fn Java_com_leunami_aetherlens_RustCore_nativeEisReset(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    if let Ok(mut s) = EIS_STATE.lock() { s.reset(); }
+}
+
+/// Packed correction: high 32 bits correctionX f32 bits, low 32
+/// bits correctionY f32 bits. Kotlin compares with the previous
+/// value to know whether the crop origin changed.
+#[no_mangle]
+pub extern "C" fn Java_com_leunami_aetherlens_RustCore_nativeEisOnGyro(
+    _env: *mut c_void, _this: *mut c_void,
+    wx: f32, wy: f32, timestamp_ns: i64, strength: i32, frozen: bool,
+) -> i64 {
+    let (x, y) = match EIS_STATE.lock() {
+        Ok(mut s) => {
+            s.on_gyro(wx, wy, timestamp_ns, strength, frozen);
+            (s.correction_x(), s.correction_y())
+        }
+        Err(_) => (0.0, 0.0),
+    };
+    ((x.to_bits() as i64) << 32) | (y.to_bits() as i64 & 0xffff_ffff)
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_leunami_aetherlens_RustCore_nativeEisCalibReset(
+    _env: *mut c_void, _this: *mut c_void,
+) {
+    if let Ok(mut s) = CALIB_SAMPLES.lock() { s.clear(); }
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_leunami_aetherlens_RustCore_nativeEisCalibAdd(
+    _env: *mut c_void, _this: *mut c_void, x: f32, y: f32, z: f32,
+) {
+    if let Ok(mut s) = CALIB_SAMPLES.lock() {
+        if s.len() < 4096 { s.push([x, y, z]); }
+    }
+}
+
+/// Returns CALIB_OK / CALIB_MOVED / CALIB_TOO_FEW; bias is read
+/// back per axis with nativeEisCalibBias.
+#[no_mangle]
+pub extern "C" fn Java_com_leunami_aetherlens_RustCore_nativeEisCalibEvaluate(
+    _env: *mut c_void, _this: *mut c_void,
+) -> i32 {
+    let samples = match CALIB_SAMPLES.lock() {
+        Ok(s) => s.clone(),
+        Err(_) => return CALIB_TOO_FEW,
+    };
+    let (code, bias) = gyro_calibrate(&samples);
+    if code == CALIB_OK {
+        if let Ok(mut b) = CALIB_BIAS.lock() { *b = bias; }
+    }
+    code
+}
+
+#[no_mangle]
+pub extern "C" fn Java_com_leunami_aetherlens_RustCore_nativeEisCalibBias(
+    _env: *mut c_void, _this: *mut c_void, axis: i32,
+) -> f32 {
+    match CALIB_BIAS.lock() {
+        Ok(b) => b.get(axis.clamp(0, 2) as usize).copied().unwrap_or(0.0),
+        Err(_) => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod eis_native_tests {
+    use super::*;
+
+    fn run(controller: &mut EisController, wx: f32, wy: f32,
+           frames: i32, start_ns: i64, strength: i32) -> i64 {
+        let mut t = start_ns;
+        for _ in 0..frames {
+            t += 5_000_000; // 200 Hz gyro
+            controller.on_gyro(wx, wy, t, strength, false);
+        }
+        t
+    }
+
+    #[test]
+    fn still_noise_never_pans_any_strength() {
+        for strength in [1, 25, 50, 75, 100] {
+            let mut c = EisController::new();
+            // Walk first so a correction exists.
+            let mut t = run(&mut c, 0.8, -0.6, 200, 1_000_000_000, strength);
+            // Stop: handheld tremor below still-enter.
+            t = run(&mut c, 0.05, -0.04, 100, t, strength);
+            let (x, y) = (c.correction_x(), c.correction_y());
+            // 1000 frames of tremor: origin identical, zero panning.
+            for i in 0..1000 {
+                t += 5_000_000;
+                let n = if i % 2 == 0 { 0.06 } else { -0.05 };
+                c.on_gyro(n, -n, t, strength, false);
+                assert_eq!(c.correction_x(), x, "strength {strength} frame {i}");
+                assert_eq!(c.correction_y(), y, "strength {strength} frame {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn deliberate_move_wakes_and_corrects() {
+        let mut c = EisController::new();
+        let mut t = run(&mut c, 0.0, 0.0, 50, 1_000_000_000, 100);
+        // Shake above still-exit: correction must engage.
+        let mut max_corr = 0.0f32;
+        for i in 0..400 {
+            t += 5_000_000;
+            let w = if (i / 10) % 2 == 0 { 1.2 } else { -1.2 };
+            c.on_gyro(w, 0.0, t, 100, false);
+            max_corr = max_corr.max(c.correction_y().abs());
+        }
+        assert!(max_corr > 0.0);
+    }
+
+    #[test]
+    fn frozen_never_moves_correction() {
+        let mut c = EisController::new();
+        let mut t = 1_000_000_000i64;
+        for _ in 0..500 {
+            t += 5_000_000;
+            assert!(!c.on_gyro(2.0, 2.0, t, 100, true));
+        }
+        assert_eq!(c.correction_x(), 0.0);
+        assert_eq!(c.correction_y(), 0.0);
+    }
+
+    #[test]
+    fn calibration_table_noise_and_spike_pass() {
+        // Still on a table: bias plus normal gyro noise.
+        let mut samples = Vec::new();
+        for i in 0..600 {
+            let n = ((i * 37 % 11) as f32 - 5.0) * 0.004;
+            samples.push([0.012 + n, -0.008 - n, 0.004 + n * 0.5]);
+        }
+        samples[300] = [0.5, -0.4, 0.3]; // single spike
+        let (code, bias) = gyro_calibrate(&samples);
+        assert_eq!(code, CALIB_OK);
+        assert!((bias[0] - 0.012).abs() < 0.01);
+        assert!((bias[1] + 0.008).abs() < 0.01);
+    }
+
+    #[test]
+    fn calibration_sustained_movement_rejected() {
+        let mut samples = Vec::new();
+        for i in 0..600 {
+            let drift = i as f32 / 600.0 * 0.3;
+            samples.push([drift, 0.0, 0.0]);
+        }
+        assert_eq!(gyro_calibrate(&samples).0, CALIB_MOVED);
+        assert_eq!(gyro_calibrate(&samples[..10]).0, CALIB_TOO_FEW);
+    }
+}

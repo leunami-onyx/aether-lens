@@ -180,6 +180,7 @@ class AboutActivity : AppCompatActivity() {
                     " native=" + RustCore.nativeLoaded +
                     " focusVerdictNative=" +
                     RustCore.lastFocusVerdictNative +
+                    " eisNative=" + RustCore.eisNative +
                     " nativeError=" + RustCore.nativeError
             )
         )
@@ -294,7 +295,7 @@ class AboutActivity : AppCompatActivity() {
             // Robust still-phone check: table noise and single spikes
             // pass, sustained movement rejects. A rejection never
             // overwrites a previously valid calibration.
-            val bias = when (val result = GyroCalibration.evaluate(samples)) {
+            val bias = when (val result = RustCore.gyroCalibrate(samples)) {
                 is GyroCalibration.Result.Ok -> result.bias
                 GyroCalibration.Result.Moved -> {
                     done(false, "PHONE MOVED, CALIBRATION REJECTED")

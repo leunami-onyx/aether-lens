@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.2
+
+- Rust EIS now runs in the native Rust core. Gyro integration,
+  intended-motion estimation, still detection, correction, and
+  robust gyroscope calibration are computed in Rust; Kotlin only
+  forwards gyro samples and applies the correction. Diagnostics
+  report `eisNative=true` on the native path and fall back to an
+  equivalent Kotlin controller only if the native library cannot
+  load. Behaviour is unchanged: no panning while still at any
+  strength, and still-phone calibration passes on a table.
+
 ## 1.0.1
 
 - Gyroscope calibration now accepts normal still-phone sensor noise

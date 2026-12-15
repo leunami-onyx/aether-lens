@@ -33,6 +33,12 @@ object RustCore {
     /** Proof the last focus settle verdict came from Rust. */
     @Volatile var lastFocusVerdictNative: Boolean? = null
     @Volatile var focusVerdictNativeCalls: Int = 0
+    /** Proof the EIS correction came from the Rust native core. */
+    @Volatile var eisNative: Boolean = false
+    @Volatile var eisNativeCalls: Int = 0
+    private val eisFallback = RustEisController()
+    @Volatile var eisCorrectionX: Float = 0f; private set
+    @Volatile var eisCorrectionY: Float = 0f; private set
 
     private external fun nativeNearestFps(mask: Long, target: Int): Int
     private external fun nativeLogScale(progress: Int, min: Double, max: Double): Double
@@ -199,6 +205,82 @@ object RustCore {
         return FocusSettleLogic.verdict(
             samples, focused, timedOut, prevDistance
         ) to FocusSettleLogic.finalDistance(samples, prevDistance)
+    }
+
+    private external fun nativeEisReset()
+    private external fun nativeEisOnGyro(
+        wx: Float, wy: Float, timestampNs: Long,
+        strength: Int, frozen: Boolean
+    ): Long
+    private external fun nativeEisCalibReset()
+    private external fun nativeEisCalibAdd(x: Float, y: Float, z: Float)
+    private external fun nativeEisCalibEvaluate(): Int
+    private external fun nativeEisCalibBias(axis: Int): Float
+
+    fun eisReset() {
+        eisCorrectionX = 0f; eisCorrectionY = 0f
+        eisFallback.reset()
+        if (nativeLoaded) {
+            try { nativeEisReset(); eisNative = true; return }
+            catch (e: UnsatisfiedLinkError) {
+                nativeLoaded = false; nativeError = e.message
+            }
+        }
+        eisNative = false
+    }
+
+    /** Gyro sample in, correction out. Native Rust decides;
+     *  Kotlin fallback only when the library cannot load, and
+     *  eisNative says so honestly in diagnostics. */
+    fun eisOnGyro(wx: Float, wy: Float, timestampNs: Long,
+                  strength: Int, frozen: Boolean): Boolean {
+        val beforeX = eisCorrectionX; val beforeY = eisCorrectionY
+        if (nativeLoaded) {
+            try {
+                val packed = nativeEisOnGyro(wx, wy, timestampNs, strength, frozen)
+                eisCorrectionX = Float.fromBits((packed shr 32).toInt())
+                eisCorrectionY = Float.fromBits(packed.toInt())
+                eisNative = true; eisNativeCalls++
+                return eisCorrectionX != beforeX || eisCorrectionY != beforeY
+            } catch (e: UnsatisfiedLinkError) {
+                nativeLoaded = false; nativeError = e.message
+            }
+        }
+        eisNative = false
+        val changed = eisFallback.onGyro(wx, wy, timestampNs, strength, frozen)
+        eisCorrectionX = eisFallback.correctionX
+        eisCorrectionY = eisFallback.correctionY
+        return changed
+    }
+
+    /** Robust calibration in Rust native; Kotlin fallback only
+     *  when the library cannot load. */
+    fun gyroCalibrate(samples: List<FloatArray>): GyroCalibration.Result {
+        if (nativeLoaded) {
+            try {
+                nativeEisCalibReset()
+                for (sample in samples) {
+                    nativeEisCalibAdd(sample[0], sample[1], sample[2])
+                }
+                val code = nativeEisCalibEvaluate()
+                eisNative = true
+                return when (code) {
+                    0 -> GyroCalibration.Result.Ok(
+                        floatArrayOf(
+                            nativeEisCalibBias(0),
+                            nativeEisCalibBias(1),
+                            nativeEisCalibBias(2)
+                        )
+                    )
+                    1 -> GyroCalibration.Result.Moved
+                    else -> GyroCalibration.Result.TooFewSamples
+                }
+            } catch (e: UnsatisfiedLinkError) {
+                nativeLoaded = false; nativeError = e.message
+            }
+        }
+        eisNative = false
+        return GyroCalibration.evaluate(samples)
     }
 
     fun focusDrifted(locked: Float, result: Float): Boolean =

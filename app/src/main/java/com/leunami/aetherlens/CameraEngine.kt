@@ -188,7 +188,6 @@ class CameraEngine(
     private var zoomAnimRunnable: Runnable? = null
     @Volatile private var lastCropRegionText: String? = null
     // Rust EIS: gyro shifts a fixed-size crop; HAL EIS always OFF.
-    private val rustEis = RustEisController()
     private var gyroListener: SensorEventListener? = null
     @Volatile private var lastEisApplyMs = 0L
     fun hasGyroscope(): Boolean =
@@ -201,7 +200,7 @@ class CameraEngine(
         val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val changed = rustEis.onGyro(
+                val changed = RustCore.eisOnGyro(
                     event.values[0] - settings.gyroBiasX,
                     event.values[1] - settings.gyroBiasY,
                     event.timestamp, settings.rustEisStrength,
@@ -217,7 +216,7 @@ class CameraEngine(
         }
         gyroListener = listener
         sm.registerListener(listener, gyro, SensorManager.SENSOR_DELAY_GAME, handler)
-        DebugLog.log("Rust EIS gyro started strength=" + settings.rustEisStrength + " calibrated=" + settings.gyroCalibrated)
+        DebugLog.log("Rust EIS gyro started strength=" + settings.rustEisStrength + " calibrated=" + settings.gyroCalibrated + " eisNative=" + RustCore.eisNative)
     }
     private fun stopGyro() {
         val listener = gyroListener ?: return
@@ -226,7 +225,7 @@ class CameraEngine(
         gyroListener = null
     }
     /** Re-read stabilizer mode/strength after UI changes. */
-    fun onStabilizerChanged() { rustEis.reset(); startGyro() }
+    fun onStabilizerChanged() { RustCore.eisReset(); startGyro() }
     @Volatile private var lastAutoIsoAdjustMs = 0L
     @Volatile private var isoSettledLogged = false
     @Volatile private var lastIsoMeterLogMs = 0L
@@ -366,6 +365,8 @@ class CameraEngine(
             " focusVerdictNative=" + RustCore.lastFocusVerdictNative +
             " focusVerdictNativeCalls=" +
             RustCore.focusVerdictNativeCalls +
+            " eisNative=" + RustCore.eisNative +
+            " eisNativeCalls=" + RustCore.eisNativeCalls +
             " nativeError=" + RustCore.nativeError
     @Volatile private var focusDriftNoted = false
     // Koreksi fokus hanya karena user tap. Reset tidak pernah
@@ -752,11 +753,11 @@ class CameraEngine(
         )
         val left = active.left + RustEisMath.clampedOrigin(
             centerLeft - active.left,
-            RustEisMath.quantizedShiftPx(rustEis.correctionX, w), active.width(), w
+            RustEisMath.quantizedShiftPx(RustCore.eisCorrectionX, w), active.width(), w
         )
         val top = active.top + RustEisMath.clampedOrigin(
             centerTop - active.top,
-            RustEisMath.quantizedShiftPx(rustEis.correctionY, h), active.height(), h
+            RustEisMath.quantizedShiftPx(RustCore.eisCorrectionY, h), active.height(), h
         )
         return Rect(left, top, left + w, top + h)
     }

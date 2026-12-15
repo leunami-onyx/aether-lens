@@ -45,10 +45,13 @@ the file match the preview.
   available in preview and during recording, with the recorded file
   matching the preview. This is a digital crop, not optical zoom.
 - **Image stabilization:** Off, OIS Only, Rust EIS, or OIS + Rust
-  EIS. HAL EIS is always requested OFF; the in-app Rust EIS shifts a
-  fixed-size crop from calibrated gyro data with adjustable
-  strength, and the correction freezes exactly when the phone is
-  still, so the field of view never breathes.
+  EIS. HAL EIS is always requested OFF. The EIS controller runs in
+  the native Rust core: gyro integration, intended-motion
+  estimation, still detection, and robust gyroscope calibration
+  are computed in Rust, and Kotlin only forwards gyro samples and
+  applies the correction to a fixed-size crop. Strength is
+  adjustable, and the correction freezes exactly when the phone
+  is still, so the field of view never breathes.
 - **Video recording:** minimum 1080p recording resolution,
   device-supported frame rates, H.264 and H.265 codecs, bitrate
   selection, audio recording, and direct saving to Movies/Aether in shared
@@ -102,9 +105,13 @@ Requirements: JDK 21 and Android SDK platform 36.
 The debug APK is written to
 `app/build/outputs/apk/debug/app-debug.apk`.
 
-The logic core in `rust/aether-core` is written in Rust. When the
-native library is unavailable, the application uses an equivalent
-Kotlin fallback, so the build works without a Rust toolchain.
+The logic core in `rust/aether-core` is written in Rust and ships
+in the APK as a native arm64 library, including the full EIS
+controller and gyroscope calibration. Diagnostics report
+`eisNative=true` when the native path is active. When the native
+library is unavailable, the application uses an equivalent Kotlin
+fallback and reports `eisNative=false`, so the build still works
+without a Rust toolchain.
 
 ## Project structure
 
