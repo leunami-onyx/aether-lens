@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="aether_cream">#F5F0E8</color>
+    <color name="aether_black">#000000</color>
+    <color name="aether_accent">#FFD60A</color>
+    <color name="aether_blue">#1D4ED8</color>
+    <color name="aether_sun">#F5A623</color>
+    <color name="dock_scrim">#B3141414</color>
+
+    <!-- Tema kamera hitam bersih: permukaan hitam pekat, teks putih,
+         aktif kuning. Bukan glass. -->
+    <color name="glass_fill_top">#000000</color>
+    <color name="glass_fill_bottom">#000000</color>
+    <color name="glass_stroke">#00000000</color>
+    <color name="glass_chip_fill">#00000000</color>
+    <color name="glass_chip_stroke">#00000000</color>
+    <color name="glass_text_dim">#B3FFFFFF</color>
+    <color name="glass_text_faint">#80FFFFFF</color>
+</resources>

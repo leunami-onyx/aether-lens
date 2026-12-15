@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bar menu ketuk (stabilizer/rasio/mode): hitam 85% opaque, konsisten panel. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle"><corners android:radius="0dp"/><solid android:color="#D9000000"/></shape>

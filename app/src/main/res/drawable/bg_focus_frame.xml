@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bingkai fokus manual: garis krim tipis, tengah transparan. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="14dp" />
+    <solid android:color="@android:color/transparent" />
+    <stroke android:width="2dp" android:color="#CCF5F0E8" />
+</shape>

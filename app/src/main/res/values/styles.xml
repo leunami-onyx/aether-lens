@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Teks bersih di dock hitam. Aktif kuning, tanpa isian chip. -->
+    <style name="DockButton" parent="Widget.AppCompat.Button.Borderless">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:background">@drawable/bg_chip</item>
+        <item name="android:paddingHorizontal">12dp</item>
+        <item name="android:textColor">@color/chip_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:stateListAnimator">@null</item>
+    </style>
+
+    <!-- Varian aksen untuk LOG: aktif berarti
+         isian merah-oranye, teks krim. -->
+    <style name="DockButtonAccent" parent="DockButton">
+        <item name="android:background">@drawable/bg_chip_accent</item>
+        <item name="android:textColor">@color/chip_text_accent</item>
+    </style>
+
+    <style name="ManualLabel">
+        <item name="android:textAllCaps">true</item>
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textColor">@color/glass_text_dim</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0.12</item>
+    </style>
+
+    <style name="ManualValue">
+        <item name="android:textAllCaps">true</item>
+        <item name="android:layout_width">56dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:gravity">end|center_vertical</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">@color/aether_cream</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+    </style>
+
+    <style name="ManualSlider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:max">1000</item>
+        <item name="android:paddingHorizontal">4dp</item>
+        <item name="android:progressDrawable">@drawable/bg_slider_track</item>
+        <item name="android:thumb">@drawable/bg_slider_thumb</item>
+        <item name="android:splitTrack">false</item>
+    </style>
+    <style name="DockButtonSmall" parent="DockButton">
+        <item name="android:paddingHorizontal">6dp</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="DockButtonSmallAccent" parent="DockButtonSmall">
+        <item name="android:background">@drawable/bg_chip_accent</item>
+        <item name="android:textColor">@color/chip_text_accent</item>
+    </style>
+    <!-- Dock atas gaya 0.1.8: chip wrap berkelompok logis,
+         satu tinggi ramping, bukan lima kolom sama lebar. -->
+    <style name="TopDockChip" parent="DockButtonSmall">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minHeight">40dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingHorizontal">2dp</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="TopDockDivider">
+        <item name="android:layout_width">1dp</item>
+        <item name="android:layout_height">20dp</item>
+        <item name="android:layout_marginHorizontal">3dp</item>
+        <item name="android:background">@color/glass_chip_stroke</item>
+    </style>
+    <!-- Dock bawah mengikuti skala kecil dock atas: chip mode
+         sama lebar, satu tinggi ramping 36dp. -->
+    <style name="BottomDockChip" parent="DockButtonSmall">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">36dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">36dp</item>
+        <item name="android:paddingHorizontal">2dp</item>
+        <item name="android:textSize">10sp</item>
+    </style>
+    <style name="BottomDockChipAccent" parent="BottomDockChip">
+        <item name="android:background">@drawable/bg_chip_accent</item>
+        <item name="android:textColor">@color/chip_text_accent</item>
+    </style>
+    <!-- Baris panel manual standar: label tetap, slider fleksibel,
+         nilai dan tombol di kanan. -->
+    <style name="PanelRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">44dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">horizontal</item>
+    </style>
+    <style name="PanelLabel" parent="ManualLabel">
+        <item name="android:layout_width">62dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:maxLines">1</item>
+    </style>
+    <!-- Kolom aksi kanan panel Manual selalu sama lebar, baris
+         tanpa tombol memakai spacer selebar ini supaya ujung
+         slider dan nilai semua baris sejajar persis. -->
+    <style name="PanelActionButton" parent="DockButtonSmallAccent">
+        <item name="android:layout_width">64dp</item>
+        <item name="android:layout_height">36dp</item>
+        <item name="android:layout_marginStart">8dp</item>
+        <item name="android:minWidth">64dp</item>
+        <item name="android:minHeight">36dp</item>
+        <item name="android:paddingHorizontal">4dp</item>
+    </style>
+    <style name="PanelActionSpacer">
+        <item name="android:layout_width">64dp</item>
+        <item name="android:layout_height">36dp</item>
+        <item name="android:layout_marginStart">8dp</item>
+    </style>
+    <!-- Tombol preset WB: tiga sejajar, aktif menyala aksen dari
+         state selected yang diatur MainActivity. -->
+    <style name="WbPresetButton" parent="DockButtonSmallAccent">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">38dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_margin">2dp</item>
+        <item name="android:maxLines">2</item>
+        <item name="android:paddingHorizontal">2dp</item>
+        <item name="android:textSize">10sp</item>
+        <item name="android:lineSpacingMultiplier">1.05</item>
+    </style>
+    <!-- Bar stabilizer ramping: tiga pilihan sama lebar rata
+         kiri kanan seperti chip dock bawah, satu baris. -->
+    <style name="StabButton" parent="BottomDockChip">
+        <item name="android:layout_height">36dp</item>
+        <item name="android:minHeight">36dp</item>
+        <item name="android:layout_margin">0dp</item>
+        <item name="android:paddingHorizontal">2dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textSize">10sp</item>
+    </style>
+    <style name="PanelSlider">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">40dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginHorizontal">2dp</item>
+        <item name="android:max">1000</item>
+        <item name="android:paddingHorizontal">4dp</item>
+        <item name="android:progressDrawable">@drawable/bg_slider_track</item>
+        <item name="android:thumb">@drawable/bg_slider_thumb</item>
+        <item name="android:splitTrack">false</item>
+    </style>
+    <style name="PanelLabelStack">
+        <item name="android:layout_width">62dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">vertical</item>
+    </style>
+    <style name="PanelStackLabel" parent="ManualLabel">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textSize">10sp</item>
+    </style>
+    <style name="PanelStackValue" parent="ManualValue">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="PanelStepButton" parent="DockButtonSmallAccent">
+        <item name="android:layout_width">32dp</item>
+        <item name="android:layout_height">34dp</item>
+        <item name="android:minWidth">32dp</item>
+        <item name="android:minHeight">34dp</item>
+        <item name="android:paddingHorizontal">0dp</item>
+        <item name="android:textSize">18sp</item>
+    </style>
+    <style name="PanelModeButton" parent="DockButtonSmallAccent">
+        <item name="android:layout_width">42dp</item>
+        <item name="android:layout_height">34dp</item>
+        <item name="android:layout_marginStart">3dp</item>
+        <item name="android:minWidth">42dp</item>
+        <item name="android:minHeight">34dp</item>
+        <item name="android:paddingHorizontal">1dp</item>
+        <item name="android:textSize">9sp</item>
+        <item name="android:letterSpacing">0.04</item>
+    </style>
+    <style name="ZoomButton" parent="DockButtonSmall">
+        <item name="android:layout_width">44dp</item>
+        <item name="android:layout_height">32dp</item>
+        <item name="android:minWidth">44dp</item>
+        <item name="android:minHeight">32dp</item>
+        <item name="android:paddingHorizontal">0dp</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+</resources>

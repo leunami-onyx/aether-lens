@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bingkai fokus terkunci: garis aksen merah-oranye. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <corners android:radius="14dp" />
+    <solid android:color="@android:color/transparent" />
+    <stroke android:width="3dp" android:color="@color/aether_accent" />
+</shape>

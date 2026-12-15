@@ -1,0 +1,214 @@
+package com.leunami.aetherlens
+
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.log2
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+/**
+ * Jembatan ke Rust core (rust/aether-core, library aether_core).
+ *
+ * Kotlin tetap memegang UI dan Camera2. Rust menghitung pemetaan
+ * slider, matriks LOG flat, dan ringkasan
+ * kemampuan. Bila .so belum di-build atau gagal dimuat di HP lain,
+ * semua fungsi jatuh ke fallback Kotlin identik, tidak crash.
+ * Cara build .so ada di README bagian Rust.
+ */
+object RustCore {
+
+    /** True bila library native Rust berhasil dimuat. */
+    @Volatile var nativeError: String? = null
+    /** True bila library native Rust berhasil dimuat. */
+    @Volatile var nativeLoaded: Boolean = try {
+        System.loadLibrary("aether_core")
+        true
+    } catch (e: UnsatisfiedLinkError) {
+        nativeError = e.message; false
+    } catch (e: SecurityException) {
+        nativeError = e.message; false
+    }
+    /** Proof the last focus settle verdict came from Rust. */
+    @Volatile var lastFocusVerdictNative: Boolean? = null
+    @Volatile var focusVerdictNativeCalls: Int = 0
+
+    private external fun nativeNearestFps(mask: Long, target: Int): Int
+    private external fun nativeLogScale(progress: Int, min: Double, max: Double): Double
+    private external fun nativeLogProgress(value: Double, min: Double, max: Double): Int
+    private external fun nativeFocusDiopters(progress: Int, maxDiopters: Float): Float
+    private external fun nativeWbKelvin(progress: Int): Int
+    private external fun nativeFlatMatrixElement(saturation: Float, index: Int): Float
+    private external fun nativeLogCurve(x: Double, strength: Double): Double
+    private external fun nativeSlog3LikeCurve(x: Double): Double
+    private external fun nativeDirectLogCurve(x: Double, stops: Double): Double
+    private external fun nativeCapabilityTier(flags: Int): Int
+
+    private external fun nativeFocusSnapInfinity(distance: Float): Float
+    private external fun nativeFocusDrifted(locked: Float, result: Float): Boolean
+    private external fun nativeFocusSettleVerdict(
+        s0: Float, s1: Float, s2: Float, s3: Float,
+        s4: Float, s5: Float, s6: Float, s7: Float,
+        count: Int, focused: Boolean, timedOut: Boolean,
+        prevDistance: Float
+    ): Long
+
+    fun nearestFps(supported: List<Int>, target: Int): Int {
+        if (nativeLoaded) {
+            var mask = 0L
+            for (fps in supported) {
+                if (fps in 1..63) mask = mask or (1L shl fps)
+            }
+            val native = try {
+                nativeNearestFps(mask, target)
+            } catch (e: UnsatisfiedLinkError) {
+                nativeLoaded = false; nativeError = e.message
+                null
+            }
+            // Mask hanya memuat 1..63. Hasil native di luar daftar
+            // yang dibuka HAL tidak boleh diklaim didukung.
+            if (native != null && native in supported) return native
+        }
+        return supported.minByOrNull { abs(it - target) } ?: target
+    }
+
+    private inline fun <T> nativeOrFallback(
+        native: () -> T,
+        fallback: () -> T
+    ): T {
+        if (!nativeLoaded) return fallback()
+        return try {
+            native()
+        } catch (e: UnsatisfiedLinkError) {
+            // .so basi tanpa simbol baru: fallback Kotlin, bukan crash.
+            nativeLoaded = false; nativeError = e.message
+            fallback()
+        }
+    }
+
+    fun logScale(progress: Int, min: Double, max: Double): Double =
+        nativeOrFallback({ nativeLogScale(progress, min, max) }) {
+            val (lo, hi) = sanitize(min, max)
+            exp(ln(lo) + (ln(hi) - ln(lo)) * progress.coerceIn(0, 1000) / 1000.0)
+        }
+
+    fun logProgress(value: Double, min: Double, max: Double): Int =
+        nativeOrFallback({ nativeLogProgress(value, min, max) }) {
+            val (lo, hi) = sanitize(min, max)
+            ((ln(value.coerceIn(lo, hi)) - ln(lo)) / (ln(hi) - ln(lo)) * 1000).roundToInt()
+        }
+
+    fun focusDiopters(progress: Int, maxDiopters: Float): Float =
+        nativeOrFallback({ nativeFocusDiopters(progress, maxDiopters) }) {
+            val max = if (maxDiopters.isFinite() && maxDiopters > 0f) maxDiopters else 0f
+            max * progress.coerceIn(0, 1000) / 1000f
+        }
+
+    fun wbKelvin(progress: Int): Int =
+        nativeOrFallback({ nativeWbKelvin(progress) }) {
+            2500 + 5500 * progress.coerceIn(0, 1000) / 1000
+        }
+
+    fun flatMatrixElement(saturation: Float, index: Int): Float =
+        nativeOrFallback({ nativeFlatMatrixElement(saturation, index) }) {
+            val s = saturation.coerceIn(0f, 1f)
+            val inv = 1f - s
+            val r = 0.2126f * inv
+            val g = 0.7152f * inv
+            val b = 0.0722f * inv
+            floatArrayOf(r + s, g, b, r, g + s, b, r, g, b + s)[index.coerceIn(0, 8)]
+        }
+
+    fun logCurve(x: Double, strength: Double): Double =
+        nativeOrFallback({ nativeLogCurve(x, strength) }) {
+            val v = x.coerceIn(0.0, 1.0)
+            val s = strength.coerceIn(0.0, 1.0)
+            if (s == 0.0) v
+            else {
+                // Identik Rust: log murni, strength 0,65 berarti
+                // ln(1 + 9x) / ln(10). Tanpa campuran identitas
+                // yang membuat LOG terasa kontras ekstrem.
+                val k = 1.0 + (9.0 / 0.65) * s
+                ln(1.0 + (k - 1.0) * v) / ln(k)
+            }
+        }
+
+    /**
+     * Kurva mendekati S-Log3 dari formula publik Sony, fallback
+     * identik Rust. Hanya transfer curve, bukan S-Log3 asli dan
+     * bukan S-Gamut. Input reflektansi linear ternormalisasi.
+     */
+    fun slog3LikeCurve(x: Double): Double =
+        nativeOrFallback({ nativeSlog3LikeCurve(x) }) {
+            val v = x.coerceIn(0.0, 1.0)
+            if (v < 0.01125) {
+                (v * (171.2102946929 - 95.0) / 0.01125 + 95.0) / 1023.0
+            } else {
+                (420.0 + log10((v + 0.01) / 0.19) * 261.5) / 1023.0
+            }
+        }
+
+    /** bit0 sensor, bit1 fokus, bit2 WB, bit3 post, bit4 EIS. */
+    fun capabilityTier(flags: Int): Int =
+        nativeOrFallback({ nativeCapabilityTier(flags) }) {
+            val manual = flags and 0b111
+            when {
+                manual == 0b111 && flags and 0b1000 != 0 -> 3
+                manual != 0 -> 2
+                flags != 0 -> 1
+                else -> 0
+            }
+        }
+
+    /**
+     * Tap focus settle decision from the Rust core: verdict code
+     * (0 wait, 1 lock success, 2 lock held after failure) and the
+     * exact distance to lock, null when no sample exists. The
+     * last eight samples are passed; identical Kotlin fallback.
+     */
+    fun focusSettleVerdict(
+        samples: List<Float>,
+        focused: Boolean,
+        timedOut: Boolean,
+        prevDistance: Float? = null
+    ): Pair<Int, Float?> {
+        if (nativeLoaded) {
+            try {
+                val tail = samples.takeLast(8)
+                val padded = FloatArray(8) { tail.getOrElse(it) { 0f } }
+                val packed = nativeFocusSettleVerdict(
+                    padded[0], padded[1], padded[2], padded[3],
+                    padded[4], padded[5], padded[6], padded[7],
+                    tail.size, focused, timedOut,
+                    prevDistance ?: -1f
+                )
+                val distance = Float.fromBits(packed.toInt())
+                lastFocusVerdictNative = true
+                focusVerdictNativeCalls++
+                return (packed shr 32).toInt() to
+                    distance.takeIf { it >= 0f }
+            } catch (e: UnsatisfiedLinkError) {
+                nativeLoaded = false
+                nativeError = e.message
+            }
+        }
+        // Honest fallback, never silent: diagnostics show
+        // native=false and the load error.
+        lastFocusVerdictNative = false
+        return FocusSettleLogic.verdict(
+            samples, focused, timedOut, prevDistance
+        ) to FocusSettleLogic.finalDistance(samples, prevDistance)
+    }
+
+    fun focusDrifted(locked: Float, result: Float): Boolean =
+        nativeOrFallback({ nativeFocusDrifted(locked, result) }) {
+            FocusSettleLogic.drifted(locked, result)
+        }
+
+    private fun sanitize(min: Double, max: Double): Pair<Double, Double> {
+        val lo = if (min.isFinite() && min > 0) min else 1.0
+        val hi = if (max.isFinite() && max > lo) max else lo * 2
+        return lo to hi
+    }
+}
