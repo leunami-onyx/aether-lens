@@ -291,24 +291,25 @@ class AboutActivity : AppCompatActivity() {
         )
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             sm.unregisterListener(listener)
-            if (samples.size < 30) {
-                done(false, "CALIBRATION FAILED, TRY AGAIN"); return@postDelayed
-            }
-            val mean = FloatArray(3) { axis ->
-                samples.map { it[axis] }.average().toFloat()
-            }
-            val maxDev = samples.maxOf { s ->
-                (0..2).maxOf { axis -> kotlin.math.abs(s[axis] - mean[axis]) }
-            }
-            if (maxDev > 0.02f) {
-                done(false, "PHONE MOVED, CALIBRATION REJECTED")
-                return@postDelayed
+            // Robust still-phone check: table noise and single spikes
+            // pass, sustained movement rejects. A rejection never
+            // overwrites a previously valid calibration.
+            val bias = when (val result = GyroCalibration.evaluate(samples)) {
+                is GyroCalibration.Result.Ok -> result.bias
+                GyroCalibration.Result.Moved -> {
+                    done(false, "PHONE MOVED, CALIBRATION REJECTED")
+                    return@postDelayed
+                }
+                GyroCalibration.Result.TooFewSamples -> {
+                    done(false, "CALIBRATION FAILED, TRY AGAIN")
+                    return@postDelayed
+                }
             }
             val settings = LensSettings()
             LensSettingsStore.load(this, settings)
-            settings.gyroBiasX = mean[0]
-            settings.gyroBiasY = mean[1]
-            settings.gyroBiasZ = mean[2]
+            settings.gyroBiasX = bias[0]
+            settings.gyroBiasY = bias[1]
+            settings.gyroBiasZ = bias[2]
             settings.gyroCalibrated = true
             LensSettingsStore.save(this, settings)
             done(true, "GYROSCOPE CALIBRATED")

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+- Gyroscope calibration now accepts normal still-phone sensor noise
+  on a table. Movement is judged from sustained deviation with robust
+  statistics, so single spikes no longer reject calibration, while
+  real movement still does. A rejected calibration never overwrites
+  the previous valid one.
+
 ## 1.0
 
 - Manual focus distance, ISO, shutter, and white balance, with
