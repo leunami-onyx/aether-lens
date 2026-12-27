@@ -53,11 +53,11 @@ data class CameraCapabilities(
     val manualPostProcessing: Boolean,
     /** Titik kurva tonemap maksimum HAL, untuk kurva flat LOG. */
     val tonemapMaxCurvePoints: Int,
-    /** EIS tersedia di HAL. Kalau false, none yang perlu dimatikan. */
+    /** Conventional HAL EIS (video stabilization ON) is exposed. */
     val eisSupported: Boolean,
     /** Mode EIS OFF diekspos HAL. */
     val eisOffSupported: Boolean,
-    /** OIS fisik terdeteksi, mode ON diekspos HAL. */
+    /** Optical stabilization hardware detected in HAL modes. Diagnostic only, never an option. */
     val oisPresent: Boolean,
     /**
      * Mode OIS OFF diekspos HAL di kamera logikal atau fisiknya.
@@ -126,8 +126,6 @@ data class CameraCapabilities(
     val eisResultKeyExposed: Boolean = false,
     val oisResultKeyExposed: Boolean = false,
     val oisSamplesResultKeyExposed: Boolean = false,
-    /** Mode data OIS resmi yang diekspos HAL, kosong bila none. */
-    val oisDataModes: Set<Int> = emptySet(),
     /**
      * Vendor LOG key detected sebagai request/session key.
      * API publik Camera2 tidak mengekspos tipe generik kunci
@@ -209,10 +207,25 @@ data class CameraCapabilities(
      */
     fun chooseRecordSize(base: Size, ratio: AspectRatio): RatioChoice {
         fun even(v: Double) = (v.roundToInt() / 2 * 2).coerceAtLeast(320)
-        // Minimal 1080p di semua rasio: sisi pendek hasil >=1080.
-        val (baseW, baseH) = ResolutionMath.migrate(base.width, base.height)
-        var height = even(baseH.toDouble().coerceIn(1080.0, 2160.0))
+        // 1080p floor only when the HAL ceiling reaches it.
+        // A weaker device whose largest listed size is below
+        // 1080p records at its real ceiling instead of being
+        // forced into an unlisted size the HAL will reject.
+        val halCeilingShortSide =
+            recordSizes.maxOfOrNull { minOf(it.width, it.height) } ?: 1080
+        val floorShortSide = minOf(1080, halCeilingShortSide)
+        val baseShortSide = minOf(base.width, base.height)
+        val targetShortSide = baseShortSide
+            .coerceIn(floorShortSide, 2160)
         val aspect = aspectValue(ratio)
+        // Height is the short side for the canonical landscape
+        // encoder sizes this app requests (aspect >= 1). For a
+        // portrait full-sensor aspect below 1, width is short.
+        var height = if (aspect >= 1.0) {
+            even(targetShortSide.toDouble())
+        } else {
+            even(targetShortSide / aspect)
+        }
         var width = even(height * aspect)
         // Jangan melampaui dimensi terbesar yang dibuka HAL.
         // Skala turun proporsional menjaga rasio exact.
@@ -226,7 +239,9 @@ data class CameraCapabilities(
             width = even(width * scale)
             height = even(width / aspect)
         }
-        if (!ResolutionMath.isAtLeast1080(width, height)) {
+        if (halCeilingShortSide >= 1080 &&
+            !ResolutionMath.isAtLeast1080(width, height)
+        ) {
             val (mw, mh) = ResolutionMath.migrate(width, height)
             width = mw; height = mh
         }
@@ -236,7 +251,7 @@ data class CameraCapabilities(
         }
         if (listed) return RatioChoice(derived, exact = true)
         val exactAspectListed = recordSizes.filter { size ->
-            ResolutionMath.isAtLeast1080(size.width, size.height) &&
+            minOf(size.width, size.height) >= floorShortSide &&
                 abs(ln((size.width.toDouble() / size.height) / aspect)) < 0.001
         }
         if (exactAspectListed.isNotEmpty()) {
@@ -276,10 +291,18 @@ data class CameraCapabilities(
         // diturunkan exact dari aspek target. Area dibatasi
         // equivalent 1920x1080 supaya buffer rasio tidak menjadi
         // terlalu besar yang bisa ditolak sesi preview HAL.
-        val maxArea = 1920.0 * 1080.0
+        // Standard target class keeps a 1080p-class preview.
+        // Only genuinely weak profiles drop to 720p-class so
+        // preview, LOG bridge, and encoder do not starve.
+        val maxArea = RecordConfigLogic.previewMaxArea(
+            hardwareLevel,
+            recordSizes.maxOfOrNull { minOf(it.width, it.height) } ?: 1080,
+            supportedFps.maxOrNull() ?: 30
+        )
+        val maxLongSide = if (maxArea <= 1280.0 * 720.0) 1280 else 1920
         val candidates = previewSizes.filter {
             it.width >= 320 && it.height >= 240 &&
-                maxOf(it.width, it.height) <= 1920 &&
+                maxOf(it.width, it.height) <= maxLongSide &&
                 it.width.toDouble() * it.height <= maxArea * 1.01
         }
         if (candidates.isNotEmpty()) {
@@ -295,8 +318,8 @@ data class CameraCapabilities(
         var width = sqrt(maxArea * targetAspect)
         var height = width / targetAspect
         val longSide = maxOf(width, height)
-        if (longSide > 1920.0) {
-            val scale = 1920.0 / longSide
+        if (longSide > maxLongSide) {
+            val scale = maxLongSide / longSide
             width *= scale
             height *= scale
         }
@@ -313,9 +336,8 @@ data class CameraCapabilities(
             else -> "auto"
         }
         val eis = when {
-            eisOffSupported -> "EIS off supported"
-            eisSupported -> "EIS available"
-            else -> "no EIS"
+            eisSupported -> "HAL EIS available"
+            else -> "no HAL EIS"
         }
         return "$lensLabel · $hardwareLevel · $manual · $eis"
     }
@@ -441,12 +463,8 @@ data class CameraCapabilities(
                     -abs(ln(focal / 6.0)) * 40.0
                 } else -20.0
                 if (focusSupport(id).first) score += 18.0
-                val oisModes = chars.get(
-                    CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION
-                )?.toSet() ?: emptySet()
-                if (CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes) {
-                    score += 10.0
-                }
+                // Optical stabilization never scores a lens:
+                // stabilization is EIS only, universal.
                 val caps = chars.get(
                     CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES
                 )?.toSet() ?: emptySet()
@@ -549,7 +567,7 @@ data class CameraCapabilities(
                 ) ?: 0
                 if (pts > tonemapPoints) tonemapPoints = pts
             }
-            val manualSensor = CameraCharacteristics
+            val manualSensorCapability = CameraCharacteristics
                 .REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in allCaps
             val manualPost = CameraCharacteristics
                 .REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in allCaps
@@ -565,27 +583,18 @@ data class CameraCapabilities(
                 )?.toSet() ?: emptySet()
                 CaptureRequest.CONTROL_AF_MODE_OFF in afModes
             }
-            val manualFocus = afOffAvailable
             val reportedMaxFocus = selectedChars.maxOfOrNull { chars ->
                 chars.get(
                     CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE
                 ) ?: 0f
             } ?: 0f
-            // HAL yang melaporkan 0 tidak boleh membuat slider
-            // selalu menghasilkan 0.00 dioptri; rentang fallback
-            // dipakai dan HAL meng-clamp ke batas aslinya.
-            val maxFocus = if (reportedMaxFocus > 0f) {
-                reportedMaxFocus
-            } else if (manualFocus) {
-                FocusRequestLogic.FALLBACK_MAX_DIOPTERS
-            } else 0f
 
             val awbModes = mutableSetOf<Int>()
             for (chars in selectedChars) {
                 chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
                     ?.let { awbModes.addAll(it.toList()) }
             }
-            val manualWb = manualPost &&
+            val awbOffAvailable =
                 CaptureRequest.CONTROL_AWB_MODE_OFF in awbModes
 
             // Mode stabilizer juga hanya logikal plus main physical
@@ -600,7 +609,11 @@ data class CameraCapabilities(
             }
             val eis = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON in stabModes
             val eisOff = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF in stabModes
-            val ois = CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes
+            // Any non-OFF optical mode means OIS hardware is
+            // present. It is only ever requested OFF.
+            val ois = oisModes.any {
+                it != CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            }
             val oisOff = CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF in oisModes
 
             // Resolusi: hanya preset yang dibuka HAL untuk MediaRecorder.
@@ -618,13 +631,20 @@ data class CameraCapabilities(
                 recordSizes.any { it.width == size.width && it.height == size.height }
             }
             if (resolutions.isEmpty() && recordSizes.isNotEmpty()) {
-                // Minimal 1080p: ukuran di bawahnya tidak ditawarkan.
+                // Largest size the HAL really lists. A device
+                // whose ceiling is below 1080p gets its real
+                // ceiling, never a fabricated 1080p promise.
                 val best = recordSizes
-                    .filter { ResolutionMath.isAtLeast1080(it.width, it.height) }
                     .maxByOrNull { it.width.toLong() * it.height }
-                if (best != null) resolutions = listOf(best to "${best.height}p")
+                if (best != null) {
+                    resolutions = listOf(
+                        best to "${minOf(best.width, best.height)}p"
+                    )
+                }
             }
-            if (resolutions.isEmpty()) resolutions = listOf(Size(1920, 1080) to "1080p")
+            if (resolutions.isEmpty()) {
+                resolutions = listOf(Size(1280, 720) to "720p")
+            }
 
             // fps: hanya yang masuk salah satu range AE. 24 fps yang tidak
             // dibuka HAL tidak ditawarkan sebagai janji palsu.
@@ -676,6 +696,21 @@ data class CameraCapabilities(
             val exposureRanges = selectedChars.mapNotNull { chars ->
                 chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
             }
+            // Manual sliders are live only when the capability
+            // and the value range behind it are both real.
+            val gate = ManualGateLogic.gate(
+                manualSensorCapability = manualSensorCapability,
+                isoRangeKnown = isoRangeKnown,
+                exposureRangeKnown = exposureRanges.isNotEmpty(),
+                afOffAvailable = afOffAvailable,
+                minFocusDiopters = reportedMaxFocus,
+                manualPostProcessing = manualPost,
+                awbOffAvailable = awbOffAvailable
+            )
+            val manualSensor = gate.manualSensor
+            val manualFocus = gate.manualFocus
+            val manualWb = gate.manualWhiteBalance
+            val maxFocus = if (manualFocus) reportedMaxFocus else 0f
             val requestKeyNames = selectedChars.flatMap { chars ->
                 chars.availableCaptureRequestKeys?.map { it.name }
                     ?: emptyList()
@@ -697,12 +732,6 @@ data class CameraCapabilities(
             } else {
                 emptySet()
             }
-            val oisDataModes = selectedChars.flatMap { chars ->
-                chars.get(
-                    CameraCharacteristics
-                        .STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES
-                )?.toList() ?: emptyList()
-            }.toSet()
             return CameraCapabilities(
                 cameraId = cameraId,
                 physicalCameraId = physicalCameraId,
@@ -786,7 +815,6 @@ data class CameraCapabilities(
                     "android.lens.opticalStabilizationMode" in resultKeyNames,
                 oisSamplesResultKeyExposed =
                     "android.statistics.oisSamples" in resultKeyNames,
-                oisDataModes = oisDataModes,
                 vendorLogRequestKeyExposed =
                     VENDOR_LOG_KEY in requestKeyNames,
                 vendorLogSessionKeyExposed =
@@ -805,7 +833,7 @@ data class CameraCapabilities(
             else -> "unknown"
         }
 
-        /** Kemampuan paling aman: rekam auto 1080p30, semua manual mati. */
+        /** Safest fallback: auto 720p30, every manual control off. */
         private fun fallback() = CameraCapabilities(
             cameraId = "0",
             physicalCameraId = null,
@@ -822,10 +850,10 @@ data class CameraCapabilities(
             eisOffSupported = false,
             oisPresent = false,
             oisOffSupported = false,
-            supportedResolutions = listOf(Size(1920, 1080) to "1080p"),
+            supportedResolutions = listOf(Size(1280, 720) to "720p"),
             supportedFps = listOf(30),
-            recordSizes = listOf(Size(1920, 1080)),
-            previewSizes = listOf(Size(1920, 1080)),
+            recordSizes = listOf(Size(1280, 720)),
+            previewSizes = listOf(Size(1280, 720)),
             sensorOrientation = 90,
             activeArraySize = null,
             maxFocusDiopters = 0f
@@ -908,7 +936,6 @@ data class CameraCapabilities(
                         "${selected.eisResultKeyExposed}, OIS result=" +
                         "${selected.oisResultKeyExposed}, oisSamples result=" +
                         "${selected.oisSamplesResultKeyExposed}, " +
-                        "OIS data modes=${selected.oisDataModes}, " +
                         "vendor LOG request=${selected.vendorLogRequestKeyExposed}, " +
                         "vendor LOG session=${selected.vendorLogSessionKeyExposed}, " +
                         "vendor LOG type is not exposed by the public API and is not attempted"
@@ -929,13 +956,15 @@ data class CameraCapabilities(
                     }
                     sb.appendLine("  EIS modes: ${c.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)?.toList()}")
                     sb.appendLine("  OIS modes: ${c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)?.toList()}")
-                    sb.appendLine(
-                        "  OIS data modes: " +
-                            c.get(
-                                CameraCharacteristics
-                                    .STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES
-                            )?.toList()
-                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        sb.appendLine(
+                            "  OIS data modes: " +
+                                c.get(
+                                    CameraCharacteristics
+                                        .STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES
+                                )?.toList()
+                        )
+                    }
                     sb.appendLine("  capabilities: ${c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList()}")
                     sb.appendLine("  AF modes: ${c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.toList()}, max regions AF/AE/AWB: ${c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF)}/${c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE)}/${c.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AWB)}")
                     sb.appendLine("  face detect modes: ${c.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)?.toList()}, max faces: ${c.get(CameraCharacteristics.STATISTICS_INFO_MAX_FACE_COUNT)}")
@@ -1013,7 +1042,7 @@ data class CameraCapabilities(
                         )
                     }
 
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    if (Build.VERSION.SDK_INT >= 35) {
                         sb.appendLine(
                             "  relevant vendor session characteristics keys, " +
                                 "safe type and value:"

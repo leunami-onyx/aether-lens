@@ -61,28 +61,30 @@ enum class WbPreset(val label: String, val kelvin: Int?) {
 }
 
 /**
- * Stabilization modes. HAL EIS is always requested OFF; the
- * in-app Rust EIS shifts a fixed-size crop from gyro data.
+ * Stabilization is EIS only, OFF or ON. The conventional
+ * HAL EIS path runs when the device HAL exposes it; the
+ * in-app Rust gyro EIS is an automatic fallback only.
+ * There is no OIS option: OIS is always requested OFF
+ * when the HAL exposes that mode, and never requested ON.
  */
 enum class StabilizerMode(val label: String, val chipLabel: String) {
-    OFF("OFF", "STAB OFF"),
-    OIS_ONLY("OIS ONLY", "OIS"),
-    RUST_EIS("RUST EIS", "RUST EIS"),
-    OIS_RUST_EIS("OIS + RUST EIS", "OIS+RUST");
+    OFF("EIS OFF", "EIS OFF"),
+    EIS("EIS ON", "EIS ON");
 
-    val rustEisOn: Boolean get() = this == RUST_EIS || this == OIS_RUST_EIS
-    val oisOn: Boolean get() = this == OIS_ONLY || this == OIS_RUST_EIS
-    /** HAL EIS always OFF; OIS follows the mode. */
-    val eisRequestMode: Int get() = 0
-    val oisRequestMode: Int get() = if (oisOn) 1 else 0
+    val eisOn: Boolean get() = this == EIS
+    /** OIS request value: always OFF (0), in every mode. */
+    val oisRequestMode: Int get() = 0
 
     companion object {
+        /**
+         * Migration from every older stored value. Modes
+         * that had EIS on stay on; OIS-only and both-off
+         * become EIS OFF. Unknown values become OFF.
+         */
         fun fromStored(name: String?): StabilizerMode = when (name) {
-            "EIS_ONLY" -> RUST_EIS
-            "EIS_OIS", "BOTH_ON" -> OIS_RUST_EIS
-            "EIS_OFF" -> OIS_ONLY
-            "BOTH_OFF" -> OFF
-            else -> values().firstOrNull { it.name == name } ?: OFF
+            "EIS", "RUST_EIS", "EIS_ONLY",
+            "OIS_RUST_EIS", "EIS_OIS", "BOTH_ON" -> EIS
+            else -> OFF
         }
     }
 }

@@ -131,7 +131,7 @@
             android:id="@+id/btnEis"
             style="@style/TopDockChip"
             android:contentDescription="Stabilizer"
-            android:text="STAB OFF" />
+            android:text="EIS OFF" />
 
         <ImageButton
             android:id="@+id/btnTorch"
@@ -280,7 +280,7 @@
             android:progress="0" />
     </LinearLayout>
 
-    <!-- Stabilizer bar: four modes, Rust EIS strength. -->
+    <!-- Stabilizer bar: EIS OFF/ON only, active path, fallback strength. -->
     <LinearLayout
         android:id="@+id/stabMenu"
         android:layout_width="match_parent"
@@ -304,23 +304,24 @@
             <Button
                 android:id="@+id/btnStabOff"
                 style="@style/StabButton"
-                android:text="OFF" />
+                android:text="EIS OFF" />
             <Button
-                android:id="@+id/btnStabOisOnly"
+                android:id="@+id/btnStabEis"
                 style="@style/StabButton"
                 android:layout_marginStart="3dp"
-                android:text="OIS ONLY" />
-            <Button
-                android:id="@+id/btnStabEisOnly"
-                style="@style/StabButton"
-                android:layout_marginStart="3dp"
-                android:text="RUST EIS" />
-            <Button
-                android:id="@+id/btnStabEisOis"
-                style="@style/StabButton"
-                android:layout_marginStart="3dp"
-                android:text="OIS + RUST EIS" />
+                android:text="EIS ON" />
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/stabPathNote"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingTop="4dp"
+            android:paddingBottom="2dp"
+            android:text="HAL EIS"
+            android:textColor="@color/aether_cream"
+            android:textSize="11sp" />
 
         <LinearLayout
             android:id="@+id/rustEisStrengthRow"
@@ -333,7 +334,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="RUST EIS STRENGTH"
+                android:text="EIS STRENGTH"
                 android:textColor="@color/aether_cream"
                 android:textSize="11sp" />
 
@@ -435,6 +436,16 @@
                     style="@style/DockButtonSmall"
                     android:text="RESET" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/manualCapabilityNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="6dp"
+                android:text=""
+                android:textColor="@color/aether_cream"
+                android:textSize="11sp"
+                android:visibility="gone" />
 
             <LinearLayout style="@style/PanelRow">
                 <LinearLayout style="@style/PanelLabelStack">

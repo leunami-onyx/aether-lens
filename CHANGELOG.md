@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.3
+
+- Stabilization is EIS only: the menu is EIS OFF / EIS ON and
+  every OIS option is removed. Conventional HAL EIS runs where
+  the device HAL exposes it; the calibrated Rust gyro EIS is an
+  automatic fallback only where it does not, with strength shown
+  only on that path. OIS is requested OFF where the HAL exposes
+  that mode and never requested ON. Where neither HAL EIS nor a
+  gyroscope exists, the EIS toggle disables with the reason
+  shown and recording continues without stabilization. Stored
+  modes migrate: OIS-only becomes EIS OFF, any mode that had EIS
+  on becomes EIS ON. The active path (HAL EIS, Rust EIS
+  fallback, or unavailable) is named in the menu and About
+  diagnostics.
+- Universal device optimization from runtime capability
+  detection, with no device-name special cases. First install
+  defaults to 1080p60 H.264 where HAL and encoder truly support
+  it, otherwise 1080p30; weaker devices step down to their real
+  listed ceiling, including below 1080p where that is the HAL
+  maximum. H.265 is only offered when a real HEVC encoder
+  supports the selected size and frame rate, and an unsupported
+  stored H.265 choice falls back to H.264 with a notice. If the
+  encoder rejects the selected configuration at record time,
+  recording steps down frame rate, then to a 720p-class size,
+  and the status line says exactly what changed. Preview buffer
+  size drops to 720p-class only on genuinely weak profiles.
+- Honest manual capability gating: ISO/shutter need
+  MANUAL_SENSOR plus real ISO and exposure ranges, manual focus
+  needs AF OFF plus a reported minimum focus distance, and
+  manual white balance needs manual post-processing plus AWB
+  OFF. Unsupported controls disable with the reason written in
+  the manual panel instead of a dead slider.
+
 ## 1.0.2
 
 - Rust EIS now runs in the native Rust core. Gyro integration,

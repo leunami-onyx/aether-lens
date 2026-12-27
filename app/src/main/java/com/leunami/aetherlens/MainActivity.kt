@@ -122,6 +122,30 @@ class MainActivity : AppCompatActivity() {
         // ada default paksa yang menimpa pilihan user. Nilai
         // tersimpan hanya di-clamp ke batas HAL perangkat ini.
         val restored = LensSettingsStore.load(this, settings)
+        if (!restored) {
+            // First install only: standard target class gets
+            // 1080p60 when HAL and encoder really support it,
+            // otherwise 1080p30; weaker devices step down to
+            // their real ceiling. Restored user settings are
+            // never overwritten by this default.
+            val default = RecordConfigLogic.defaultConfig(
+                resolutions.map { it.first.width to it.first.height },
+                fpsOptions,
+                EncoderProbe.supports(
+                    VideoCodecChoice.H264.mime, 1920, 1080, 60
+                )
+            )
+            settings.baseResolution = Size(default.width, default.height)
+            settings.fps = default.fps
+            settings.videoCodec = VideoCodecChoice.H264
+            val shutterNs = 1_000_000_000L / (2L * default.fps)
+            settings.exposureTimeNs = shutterNs
+            settings.lockedExposureTimeNs = shutterNs
+            DebugLog.log(
+                "First-install default ${default.width}x" +
+                    "${default.height} ${default.fps}fps H.264"
+            )
+        }
         // Zoom tersimpan di bawah 1x dari versi lama migrasi ke 1x.
         settings.zoomRatio = ZoomMath.clampZoom(settings.zoomRatio)
         resolutionIndex = resolutions.indexOfFirst {
@@ -154,10 +178,14 @@ class MainActivity : AppCompatActivity() {
         )
         if (!capabilities.manualSensor) { settings.isoAuto = true; settings.shutterAuto = true; settings.syncManualEnabled() }
         if (!capabilities.manualFocus) {
-            // No manual focus in HAL still never means autofocus:
-            // state stays manual, engine writes AF OFF.
+            // No manual focus in this HAL: controls disable
+            // with a stated reason, tap/landscape/lock clear,
+            // and the engine writes no focus keys at all.
             settings.focusControl = FocusControl.MANUAL
             settings.focusLocked = false
+            settings.landscapeFocus = false
+            settings.tapFocusEnabled = false
+            settings.tapFocusU = -1f; settings.tapFocusV = -1f
         }
         val maxFocus = capabilities.maxFocusDiopters.takeIf { it > 0f }
         if (maxFocus != null) {
@@ -166,10 +194,17 @@ class MainActivity : AppCompatActivity() {
             settings.lockedFocusDiopters =
                 settings.lockedFocusDiopters.coerceIn(0f, maxFocus)
         }
-        if (capabilities.oisPresent && !capabilities.oisOffSupported &&
-            !settings.stabilizerMode.oisOn
-        ) {
-            settings.stabilizerMode = StabilizerMode.OIS_RUST_EIS
+        // EIS only. If neither HAL EIS nor a gyroscope is
+        // available, a stored EIS ON migrates to OFF and the
+        // toggle disables with the reason shown in the menu.
+        val eisAvailable = capabilities.eisSupported ||
+            (getSystemService(android.content.Context.SENSOR_SERVICE)
+                as android.hardware.SensorManager)
+                .getDefaultSensor(
+                    android.hardware.Sensor.TYPE_GYROSCOPE
+                ) != null
+        if (!eisAvailable) {
+            settings.stabilizerMode = StabilizerMode.OFF
         }
         if (!capabilities.manualWhiteBalance) {
             settings.wbAuto = true
@@ -267,8 +302,17 @@ class MainActivity : AppCompatActivity() {
         wireMonitor()
         wireSliders()
         syncSlidersFromSettings()
+        if (settings.videoCodec == VideoCodecChoice.HEVC &&
+            !engine.codecSupported(VideoCodecChoice.HEVC)
+        ) {
+            settings.videoCodec = VideoCodecChoice.H264
+            toast("H.265 is not supported by the encoder for this configuration, using H.264")
+        }
         if (capabilities.oisPresent && !capabilities.oisOffSupported) {
-            toast("Stabilizer: the HAL does not expose OIS OFF, OIS stays on")
+            toast("Stabilization is EIS only; this HAL does not expose OIS OFF, so optical stabilization cannot be disabled from the app")
+        }
+        if (engine.availableEisPath() == EisPath.UNAVAILABLE) {
+            toast("EIS is not available on this device: no HAL EIS and no gyroscope")
         }
         // Preview selalu portrait: pinggir frame dan grid tegak
         // mengikuti rasio preview sejak frame pertama.
@@ -365,12 +409,23 @@ class MainActivity : AppCompatActivity() {
             view.alpha = 0.38f
             if (view is Button && label != null) view.text = label
         }
-        // Pilihan stabilizer yang tidak didukung HAL dimatikan jujur.
-        // Both off butuh OIS OFF diekspos HAL, atau memang
-        // none OIS sama sekali di HP ini.
-        if (capabilities.oisPresent && !capabilities.oisOffSupported) {
-            disable(findViewById(R.id.btnStabOff))
-            disable(findViewById(R.id.btnStabEisOnly))
+        // Manual controls the HAL cannot back stay disabled
+        // with the reason written in the panel, never a
+        // dead slider without explanation.
+        val unsupported = buildList {
+            if (!capabilities.manualFocus) {
+                add("MANUAL FOCUS (HAL DEFAULT FOCUS)")
+            }
+            if (!capabilities.manualSensor) add("ISO/SHUTTER")
+            if (!capabilities.manualWhiteBalance) add("WHITE BALANCE")
+        }
+        val note = findViewById<TextView>(R.id.manualCapabilityNote)
+        if (unsupported.isEmpty()) {
+            note.visibility = View.GONE
+        } else {
+            note.visibility = View.VISIBLE
+            note.text = "NOT SUPPORTED BY THIS DEVICE HAL: " +
+                unsupported.joinToString(" · ")
         }
         if (!capabilities.manualPostProcessing ||
             !capabilities.manualWhiteBalance
@@ -380,10 +435,9 @@ class MainActivity : AppCompatActivity() {
         if (!capabilities.anyManual) {
             disable(findViewById(R.id.btnManual), "AUTO")
         }
-        // Kontrol fokus tidak pernah dimatikan di sini. Satu-satunya
-        // keadaan yang menahan slider fokus adalah Lock aktif, diatur
-        // terpusat di refreshChipStates. Deteksi kemampuan HAL tidak
-        // boleh membuat slider terasa mati di perangkat user.
+        // Focus control state is centralized in
+        // refreshChipStates: live only when the HAL really
+        // supports manual focus, held only by Lock otherwise.
         if (!capabilities.manualSensor) {
             listOf(R.id.seekIso, R.id.seekShutter, R.id.btnIsoMinus,
                 R.id.btnIsoPlus, R.id.btnIsoAuto, R.id.btnIsoLock,
@@ -430,12 +484,30 @@ class MainActivity : AppCompatActivity() {
         }
         val btnEis = findViewById<Button>(R.id.btnEis)
         btnEis.text = settings.stabilizerMode.chipLabel
-        btnEis.isSelected = settings.stabilizerMode != StabilizerMode.OFF
+        btnEis.isSelected = settings.stabilizerMode.eisOn
+        val availablePath = engine.availableEisPath()
         stabButtons().forEach { (button, mode) ->
             button.isSelected = mode == settings.stabilizerMode
+            val enabled = mode == StabilizerMode.OFF ||
+                availablePath != EisPath.UNAVAILABLE
+            button.isEnabled = enabled
+            button.alpha = if (enabled) 1f else 0.38f
         }
+        findViewById<TextView>(R.id.stabPathNote).text =
+            if (settings.stabilizerMode.eisOn) {
+                engine.eisPath().label
+            } else if (availablePath == EisPath.UNAVAILABLE) {
+                EisPath.UNAVAILABLE.label
+            } else {
+                "EIS OFF · " + availablePath.label
+            }
+        // Strength only exists on the Rust fallback path.
         findViewById<LinearLayout>(R.id.rustEisStrengthRow).visibility =
-            if (settings.stabilizerMode.rustEisOn) View.VISIBLE else View.GONE
+            if (engine.eisPath() == EisPath.RUST) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         findViewById<TextView>(R.id.valueRustEisStrength).text =
             settings.rustEisStrength.toString()
         val seekStrength = findViewById<SeekBar>(R.id.seekRustEisStrength)
@@ -513,8 +585,15 @@ class MainActivity : AppCompatActivity() {
             settings.tapFocusEnabled
         findViewById<Button>(R.id.btnMonCodecH264).isSelected =
             settings.videoCodec == VideoCodecChoice.H264
-        findViewById<Button>(R.id.btnMonCodecH265).isSelected =
+        val btnH265 = findViewById<Button>(R.id.btnMonCodecH265)
+        btnH265.isSelected =
             settings.videoCodec == VideoCodecChoice.HEVC
+        // H.265 only when a real HEVC encoder supports the
+        // selected size and frame rate, checked and cached
+        // in the engine, never offered on hope.
+        val hevcSupported = engine.codecSupported(VideoCodecChoice.HEVC)
+        btnH265.isEnabled = hevcSupported
+        btnH265.alpha = if (hevcSupported) 1f else 0.38f
         findViewById<Button>(R.id.btnMonBitrate).text =
             if (settings.videoBitrateMbps > 0) {
                 "Bitrate ${settings.videoBitrateMbps}M"
@@ -525,15 +604,29 @@ class MainActivity : AppCompatActivity() {
             settings.histogramEnabled || settings.zebraEnabled ||
                 settings.peakingEnabled || settings.falseColorEnabled ||
                 settings.tapFocusEnabled
-        btnFocusLock.isEnabled = true
-        btnFocusLock.alpha = 1f
+        btnFocusLock.isEnabled = capabilities.manualFocus
+        btnFocusLock.alpha = if (capabilities.manualFocus) 1f else 0.38f
+        btnLandscape.isEnabled = capabilities.manualFocus
+        btnLandscape.alpha = if (capabilities.manualFocus) 1f else 0.38f
+        val btnTapFocus = findViewById<Button>(R.id.btnTapFocus)
+        btnTapFocus.isEnabled = capabilities.manualFocus
+        btnTapFocus.alpha = if (capabilities.manualFocus) 1f else 0.38f
         syncWbUi()
 
-        val focusAlpha = if (settings.focusLocked) 0.35f else 1f
+        val focusAlpha = when {
+            !capabilities.manualFocus -> 0.38f
+            settings.focusLocked -> 0.35f
+            else -> 1f
+        }
         val seekFocus = findViewById<SeekBar>(R.id.seekFocus)
         seekFocus.alpha = focusAlpha
-        // Slider fokus bisa digeser kecuali Lock aktif.
-        seekFocus.isEnabled = !settings.focusLocked
+        // Slider fokus bisa digeser kecuali Lock aktif atau
+        // HAL memang tidak mendukung fokus manual.
+        seekFocus.isEnabled =
+            capabilities.manualFocus && !settings.focusLocked
+        if (!capabilities.manualFocus) {
+            findViewById<TextView>(R.id.valueFocus).text = "N/A"
+        }
         // Indikator kunci tap: jarak exact yang ditahan.
         engine.tapLockedDistanceDiopters()?.let { distance ->
             findViewById<TextView>(R.id.valueFocus).text =
@@ -596,7 +689,7 @@ class MainActivity : AppCompatActivity() {
             refreshChipStates()
             engine.refreshSettings()
         }
-        // Chip stabilizer membuka menu tiga pilihan resmi Camera2.
+        // Chip stabilizer membuka menu EIS OFF/ON saja.
         findViewById<Button>(R.id.btnEis).setOnClickListener {
             stabMenuOpen = !stabMenuOpen
             ratioMenuOpen = false
@@ -619,35 +712,37 @@ class MainActivity : AppCompatActivity() {
                     toast("Stop recording before changing stabilization")
                     return@setOnClickListener
                 }
-                if (!mode.oisOn &&
-                    capabilities.oisPresent && !capabilities.oisOffSupported
+                if (mode.eisOn &&
+                    engine.availableEisPath() == EisPath.UNAVAILABLE
                 ) {
-                    toast("This device HAL does not expose OIS OFF; OIS cannot be disabled from the app")
-                    return@setOnClickListener
-                }
-                if (mode.rustEisOn && !engine.hasGyroscope()) {
-                    toast("Rust EIS needs a gyroscope; this device has none")
+                    toast("EIS is not available on this device: no HAL EIS and no gyroscope")
                     return@setOnClickListener
                 }
                 settings.stabilizerMode = mode
                 stabMenuOpen = false
                 findViewById<LinearLayout>(R.id.stabMenu).visibility =
                     if (stabMenuOpen) View.VISIBLE else View.GONE
+                val oisNote = if (capabilities.oisOffSupported) {
+                    "OIS requested off"
+                } else {
+                    "OIS OFF not exposed by this HAL"
+                }
                 toast(
-                    when (mode) {
-                        StabilizerMode.OFF ->
-                            "Stabilization off, waiting for HAL confirmation"
-                        StabilizerMode.OIS_RUST_EIS ->
-                            "OIS + Rust EIS on, HAL EIS off"
-                        StabilizerMode.RUST_EIS ->
-                            "Rust EIS on, OIS and HAL EIS off"
-                        StabilizerMode.OIS_ONLY -> "OIS only, EIS off"
+                    when {
+                        mode == StabilizerMode.OFF ->
+                            "EIS off, $oisNote"
+                        engine.eisPath() == EisPath.HAL ->
+                            "HAL EIS on, $oisNote"
+                        else ->
+                            "Rust EIS fallback on, strength " +
+                                "${settings.rustEisStrength}, $oisNote"
                     }
                 )
                 refreshChipStates()
                 // Sesi dibuat ulang supaya mode masuk sebagai session
                 // parameter sejak awal, bukan diubah di tengah sesi
                 // yang bisa diabaikan HAL.
+                engine.onStabilizerChanged()
                 engine.resetStabilizerConfirmation()
                 engine.stop(); engine.start()
             }
@@ -667,6 +762,12 @@ class MainActivity : AppCompatActivity() {
             settings.baseResolution = resolutions[resolutionIndex].first
             btnResolution.text = resolutions[resolutionIndex].second
             applyAspectRatio(announce = false)
+            if (settings.videoCodec == VideoCodecChoice.HEVC &&
+                !engine.codecSupported(VideoCodecChoice.HEVC)
+            ) {
+                settings.videoCodec = VideoCodecChoice.H264
+                toast("H.265 is not supported by the encoder at this resolution, using H.264")
+            }
             engine.stop(); engine.start()
         }
 
@@ -697,6 +798,12 @@ class MainActivity : AppCompatActivity() {
             fpsIndex = (fpsIndex + 1) % fpsOptions.size
             settings.fps = fpsOptions[fpsIndex]
             btnFps.text = "${settings.fps} FPS"
+            if (settings.videoCodec == VideoCodecChoice.HEVC &&
+                !engine.codecSupported(VideoCodecChoice.HEVC)
+            ) {
+                settings.videoCodec = VideoCodecChoice.H264
+                toast("H.265 is not supported by the encoder at this frame rate, using H.264")
+            }
             refreshChipStates()
             engine.refreshSettings()
         }
@@ -1004,6 +1111,10 @@ class MainActivity : AppCompatActivity() {
             settings.falseColorEnabled = it
         }
         findViewById<Button>(R.id.btnTapFocus).setOnClickListener {
+            if (!capabilities.manualFocus) {
+                toast("Tap focus is not supported by this device HAL")
+                return@setOnClickListener
+            }
             settings.tapFocusEnabled = !settings.tapFocusEnabled
             if (!settings.tapFocusEnabled) {
                 // Mati berarti kembali ke manual aktif: lock tap
@@ -1898,15 +2009,13 @@ findViewById<Button>(R.id.btnShutterAuto).setOnClickListener { shutterAutoOnly()
     /** Tombol stabilizer beserta modenya, satu daftar untuk semua. */
     private fun stabButtons(): List<Pair<Button, StabilizerMode>> = listOf(
         findViewById<Button>(R.id.btnStabOff) to StabilizerMode.OFF,
-        findViewById<Button>(R.id.btnStabOisOnly) to StabilizerMode.OIS_ONLY,
-        findViewById<Button>(R.id.btnStabEisOnly) to StabilizerMode.RUST_EIS,
-        findViewById<Button>(R.id.btnStabEisOis) to StabilizerMode.OIS_RUST_EIS
+        findViewById<Button>(R.id.btnStabEis) to StabilizerMode.EIS
     )
 
     /**
      * Ekspor dump karakteristik ke Downloads, aman: hanya mode dan
      * nama kunci yang diekspos HAL, termasuk vendor tag, tanpa serial.
-     * Ini bukti dari perangkat user sendiri untuk riset OIS/vendor.
+     * Ini bukti dari perangkat user sendiri untuk riset stabilizer/vendor.
      */
     /** Ekspor log crash/debug ke Downloads untuk dikirim ke pengembang. */
     private fun exportDebugLog() {

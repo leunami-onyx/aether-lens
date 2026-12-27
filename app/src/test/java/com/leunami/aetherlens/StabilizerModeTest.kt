@@ -8,26 +8,33 @@ import kotlin.math.abs
 class StabilizerModeTest {
 
     @Test
-    fun storedFactoryModesMigrateToRustModes() {
-        assertEquals(StabilizerMode.RUST_EIS, StabilizerMode.fromStored("EIS_ONLY"))
-        assertEquals(StabilizerMode.OIS_RUST_EIS, StabilizerMode.fromStored("EIS_OIS"))
-        assertEquals(StabilizerMode.RUST_EIS, StabilizerMode.fromStored("RUST_EIS"))
-        assertEquals(StabilizerMode.OIS_RUST_EIS, StabilizerMode.fromStored("OIS_RUST_EIS"))
-        assertEquals(StabilizerMode.OIS_ONLY, StabilizerMode.fromStored("OIS_ONLY"))
+    fun storedModesMigrateToEisOnly() {
+        // Every older mode that had EIS on stays EIS ON.
+        assertEquals(StabilizerMode.EIS, StabilizerMode.fromStored("EIS"))
+        assertEquals(StabilizerMode.EIS, StabilizerMode.fromStored("RUST_EIS"))
+        assertEquals(StabilizerMode.EIS, StabilizerMode.fromStored("EIS_ONLY"))
+        assertEquals(StabilizerMode.EIS, StabilizerMode.fromStored("OIS_RUST_EIS"))
+        assertEquals(StabilizerMode.EIS, StabilizerMode.fromStored("EIS_OIS"))
+        assertEquals(StabilizerMode.EIS, StabilizerMode.fromStored("BOTH_ON"))
+        // OIS-only and both-off become EIS OFF.
+        assertEquals(StabilizerMode.OFF, StabilizerMode.fromStored("OIS_ONLY"))
+        assertEquals(StabilizerMode.OFF, StabilizerMode.fromStored("EIS_OFF"))
+        assertEquals(StabilizerMode.OFF, StabilizerMode.fromStored("BOTH_OFF"))
         assertEquals(StabilizerMode.OFF, StabilizerMode.fromStored("OFF"))
         assertEquals(StabilizerMode.OFF, StabilizerMode.fromStored(null))
+        assertEquals(StabilizerMode.OFF, StabilizerMode.fromStored("garbage"))
     }
 
     @Test
-    fun halEisAlwaysOffOisFollowsMode() {
+    fun onlyEisOffAndOnExistAndOisAlwaysRequestedOff() {
+        assertEquals(2, StabilizerMode.values().size)
         for (mode in StabilizerMode.values()) {
-            assertEquals(0, mode.eisRequestMode)
+            assertEquals(0, mode.oisRequestMode)
         }
-        assertEquals(0, StabilizerMode.OFF.oisRequestMode)
-        assertEquals(1, StabilizerMode.OIS_ONLY.oisRequestMode)
-        assertEquals(0, StabilizerMode.RUST_EIS.oisRequestMode)
-        assertEquals(1, StabilizerMode.OIS_RUST_EIS.oisRequestMode)
-        assertEquals(4, StabilizerMode.values().size)
+        assertEquals(false, StabilizerMode.OFF.eisOn)
+        assertEquals(true, StabilizerMode.EIS.eisOn)
+        assertEquals("EIS OFF", StabilizerMode.OFF.label)
+        assertEquals("EIS ON", StabilizerMode.EIS.label)
     }
 
     @Test

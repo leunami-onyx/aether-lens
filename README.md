@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <strong>Version 1.0.2</strong> · Android 8.0+ · Camera2 · Kotlin + Rust · English interface
+  <strong>Version 1.0.3 — Experimental pre-release</strong> · Android 8.0+ · Camera2 · Kotlin + Rust · English interface
 </p>
 
-[Download v1.0.2](https://github.com/leunami-onyx/aether-lens/releases/tag/v1.0.2) · [Changelog](CHANGELOG.md) · [License](LICENSE)
+[Download v1.0.3 Experimental](https://github.com/leunami-onyx/aether-lens/releases/tag/v1.0.3) · [Changelog](CHANGELOG.md) · [License](LICENSE)
 
 ## Technical summary
 
@@ -46,18 +46,29 @@ the file match the preview.
 - **Zoom 1x / 2x / 3x / 5x:** a smooth center crop of the main lens,
   available in preview and during recording, with the recorded file
   matching the preview. This is a digital crop, not optical zoom.
-- **Image stabilization:** Off, OIS Only, Rust EIS, or OIS + Rust
-  EIS. HAL EIS is always requested OFF. The EIS controller runs in
-  the native Rust core: gyro integration, intended-motion
+- **Image stabilization: EIS only.** EIS OFF or EIS ON, with no
+  OIS option. Conventional HAL EIS runs where the device HAL
+  exposes it. Where it does not, the calibrated Rust gyro EIS is
+  the automatic fallback: gyro integration, intended-motion
   estimation, still detection, and robust gyroscope calibration
-  are computed in Rust, and Kotlin only forwards gyro samples and
-  applies the correction to a fixed-size crop. Strength is
+  run in the native Rust core, Kotlin only forwards gyro samples
+  and applies the correction to a fixed-size crop, strength is
   adjustable, and the correction freezes exactly when the phone
-  is still, so the field of view never breathes.
-- **Video recording:** minimum 1080p recording resolution,
-  device-supported frame rates, H.264 and H.265 codecs, bitrate
-  selection, audio recording, and direct saving to Movies/Aether in shared
-  storage through MediaStore.
+  is still, so the field of view never breathes. OIS is requested
+  OFF where the HAL exposes that mode and never requested ON.
+  Where neither HAL EIS nor a gyroscope exists, EIS is shown
+  unavailable and recording continues without it. The active
+  path is named in the stabilization menu and About diagnostics.
+- **Video recording:** device-supported resolutions and frame
+  rates detected from the HAL and the real encoder list, never
+  from a device name. First install defaults to 1080p60 where
+  HAL and encoder truly support it, otherwise 1080p30, and
+  weaker devices step down to their real ceiling. H.265 is only
+  offered when an HEVC encoder supports the selected size and
+  frame rate. If the encoder rejects a configuration, recording
+  steps down resolution/frame rate in the open instead of
+  failing. Bitrate selection, audio recording, and direct
+  saving to Movies/Aether in shared storage through MediaStore.
 - **Flat LOG profile:** a flat profile for color grading in the
   Video format, using an S-Log3-like curve derived from Sony's
   published transfer function. The profile is identical in the
@@ -75,7 +86,13 @@ the file match the preview.
 ## Limitations
 
 - OIS can only be disabled when the HAL exposes the official
-  Camera2 OIS OFF mode. Otherwise, the option is disabled.
+  Camera2 OIS OFF mode. A HAL that does not expose it cannot be
+  forced from the app, and the app says so instead of claiming
+  OIS is off.
+- Manual ISO/shutter, focus, and white balance are only live
+  where the HAL exposes the capability and its value range.
+  Unsupported controls disable with the reason shown in the
+  manual panel.
 - The flat LOG profile uses an S-Log3-like curve through the
   Camera2 tonemap. It is not genuine S-Log3, not S-Gamut, and not
   true 10-bit LOG. Color remains on the device auto white balance

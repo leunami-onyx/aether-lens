@@ -151,15 +151,15 @@ class AboutActivity : AppCompatActivity() {
                     "• Tap focus: one correction, then exact lock with no jitter\n" +
                     "• Locked shutter with stable Auto ISO that never hunts\n" +
                     "• 8-bit flat LOG, identical in preview and file\n" +
-                    "• Calibrated Rust EIS with adjustable strength, OIS, or fully off\n" +
-                    "• Smooth 1x / 2x / 3x / 5x center-crop zoom, minimum 1080p"
+                    "• EIS only: conventional HAL EIS where the device exposes it, calibrated Rust gyro EIS as fallback, or fully off\n" +
+                    "• Smooth 1x / 2x / 3x / 5x center-crop zoom"
             )
         )
 
         content.addView(
             section(
                 "Known limitations",
-                "Flat LOG uses an S-Log3-like curve. It is not genuine S-Log3, not S-Gamut, and the file remains 8-bit. Highlights already clipped by the sensor cannot be recovered. ISO, shutter, focus, stabilization, resolution, and frame rate are limited by the device HAL."
+                "Flat LOG uses an S-Log3-like curve. It is not genuine S-Log3, not S-Gamut, and the file remains 8-bit. Highlights already clipped by the sensor cannot be recovered. ISO, shutter, focus, stabilization, resolution, and frame rate are limited by the device HAL. Stabilization is EIS only with no OIS option; OIS is requested off where the HAL exposes that mode, and a HAL that does not expose it cannot be forced from the app. Where neither HAL EIS nor a gyroscope exists, EIS is unavailable and recording continues without it."
             )
         )
 
@@ -168,12 +168,40 @@ class AboutActivity : AppCompatActivity() {
         } catch (e: Exception) {
             null
         }
+        val diagSettings = LensSettings()
+        LensSettingsStore.load(this, diagSettings)
+        val hasGyro = (getSystemService(
+            android.content.Context.SENSOR_SERVICE
+        ) as android.hardware.SensorManager)
+            .getDefaultSensor(
+                android.hardware.Sensor.TYPE_GYROSCOPE
+            ) != null
+        val eisPath = EisPathLogic.activePath(
+            diagSettings.stabilizerMode.eisOn,
+            caps?.eisSupported == true,
+            hasGyro
+        )
         content.addView(
             section(
                 "Camera diagnostics",
-                "AF modes=" + caps?.afModes +
+                "stabilization=EIS only" +
+                    " eisMode=" + diagSettings.stabilizerMode.label +
+                    " eisPath=" + eisPath.label +
+                    " halEisSupported=" + caps?.eisSupported +
+                    " gyroscope=" + hasGyro +
+                    " oisPresent=" + caps?.oisPresent +
+                    " oisRequested=" +
+                    (if (caps?.oisOffSupported == true) {
+                        "off"
+                    } else {
+                        "not-exposed"
+                    }) +
+                    " manualSensor=" + caps?.manualSensor +
+                    " manualFocus=" + caps?.manualFocus +
+                    " manualWhiteBalance=" +
+                    caps?.manualWhiteBalance +
+                    " AF modes=" + caps?.afModes +
                     " minFocusDiopters=" + caps?.maxFocusDiopters +
-                    " OIS=" + caps?.oisPresent +
                     " lastCropSize=" +
                     (CameraEngine.lastCropSizeText ?: "none yet") +
                     " zoomRatio=1.0" +

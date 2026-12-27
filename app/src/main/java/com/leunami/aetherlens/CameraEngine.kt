@@ -55,12 +55,14 @@ import kotlin.math.roundToInt
  * Mesin kamera Camera2 langsung, tanpa CameraX, supaya kontrol manual penuh.
  *
  * Catatan jujur:
- * - EIS dimatikan lewat CONTROL_VIDEO_STABILIZATION_MODE_OFF.
- * - OIS dimatikan lewat LENS_OPTICAL_STABILIZATION_MODE_OFF, jalur
- *   resmi Camera2, hanya bila HAL mengekspos mode OFF itu di
- *   LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION. Kalau HAL tidak
- *   mengeksposnya, OIS tidak bisa dimatikan dari aplikasi dan kode
- *   ini mengatakannya, bukan berpura-pura. Kunci vendor LOG
+ * - Stabilization is EIS only. Conventional HAL EIS
+ *   (CONTROL_VIDEO_STABILIZATION_MODE_ON) runs when the HAL
+ *   exposes it; the Rust gyro EIS is an automatic fallback
+ *   only when it does not. There is no OIS option: OIS is
+ *   requested OFF through the official Camera2 key only
+ *   when the HAL exposes that OFF mode, and never ON. If
+ *   the HAL does not expose OIS OFF, diagnostics say so
+ *   instead of pretending. Kunci vendor LOG
  *   terdeteksi hanya dilaporkan: API publik Camera2 tidak
  *   mengekspos tipe kunci request, jadi tipe/nilainya tidak
  *   ditebak dan kunci itu tidak ditulis.
@@ -109,11 +111,70 @@ class CameraEngine(
     private var capabilities: CameraCapabilities = mainCapabilities
     private var cameraId: String = capabilities.cameraId
 
-    /** Ukuran record persis setting user, tanpa clamp zoom. */
-    fun effectiveVideoSize(): Size = settings.videoSize
+    /** Ukuran record aktif, atau setting user di luar rekaman. */
+    fun effectiveVideoSize(): Size = activeRecordSize ?: settings.videoSize
 
     /** fps persis setting user, tanpa clamp zoom. */
-    fun effectiveFps(): Int = settings.fps
+    fun effectiveFps(): Int = activeRecordFps ?: settings.fps
+
+    /**
+     * Encoder config actually prepared for the current
+     * recording, after the honest step-down ladder. Null
+     * outside recording, where the user setting rules.
+     */
+    @Volatile private var activeRecordSize: Size? = null
+    @Volatile private var activeRecordFps: Int? = null
+
+    private val gyroPresent: Boolean by lazy {
+        (context.getSystemService(Context.SENSOR_SERVICE) as SensorManager)
+            .getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+    }
+
+    fun hasGyroscope(): Boolean = gyroPresent
+
+    /** Path that runs if EIS is turned on, for UI gating. */
+    fun availableEisPath(): EisPath = EisPathLogic.availablePath(
+        capabilities.eisSupported, hasGyroscope()
+    )
+
+    /** Stabilization path for the current toggle state. */
+    fun eisPath(): EisPath = EisPathLogic.activePath(
+        settings.stabilizerMode.eisOn,
+        capabilities.eisSupported,
+        hasGyroscope()
+    )
+
+    /**
+     * The one place stabilization keys are written, for
+     * session parameters and repeating requests alike.
+     * HAL EIS ON only on the HAL path; HAL EIS OFF when
+     * exposed otherwise; OIS OFF when exposed, never ON.
+     * Keys the HAL does not expose are not written.
+     */
+    private fun writeStabilization(
+        builder: CaptureRequest.Builder,
+        videoKeyAllowed: Boolean = true,
+        opticalKeyAllowed: Boolean = true
+    ) {
+        if (videoKeyAllowed) {
+            when {
+                eisPath() == EisPath.HAL -> builder.set(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                )
+                capabilities.eisOffSupported -> builder.set(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                )
+            }
+        }
+        if (opticalKeyAllowed && capabilities.oisOffSupported) {
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
+        }
+    }
 
     var isRecording: Boolean = false
         private set
@@ -187,15 +248,14 @@ class CameraEngine(
     @Volatile private var zoomAnimDurationMs = 600f
     private var zoomAnimRunnable: Runnable? = null
     @Volatile private var lastCropRegionText: String? = null
-    // Rust EIS: gyro shifts a fixed-size crop; HAL EIS always OFF.
+    // Rust EIS fallback only: gyro shifts a fixed-size crop.
+    // On the HAL EIS path no gyro listener runs at all, so
+    // weak devices pay nothing for the fallback.
     private var gyroListener: SensorEventListener? = null
     @Volatile private var lastEisApplyMs = 0L
-    fun hasGyroscope(): Boolean =
-        (context.getSystemService(Context.SENSOR_SERVICE) as SensorManager)
-            .getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
     private fun startGyro() {
         stopGyro()
-        if (!settings.stabilizerMode.rustEisOn) return
+        if (eisPath() != EisPath.RUST) return
         val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         val gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) ?: return
         val listener = object : SensorEventListener {
@@ -356,8 +416,12 @@ class CameraEngine(
             " result distance=" + lastFocusDistanceDiopters +
             " minFocusDiopters=" + capabilities.maxFocusDiopters +
             " AF modes=" + capabilities.afModes +
+            " stabilization=EIS only" +
+            " eisPath=" + eisPath() +
+            " oisRequested=" +
+            (if (capabilities.oisOffSupported) "off" else "not-exposed") +
             " OIS result=" + lastOisResult +
-            " EIS result=" + lastEisResult +
+            " HAL EIS result=" + lastEisResult +
             " requestedZoom=" + currentZoom +
             " cropTerakhir=" + lastCropRegionText +
             " state=" + tapFocusState +
@@ -738,7 +802,7 @@ class CameraEngine(
             currentZoom = ZoomMath.clampZoom(settings.zoomRatio)
         }
         val (zoomW, zoomH) = ZoomMath.zoomedCropSize(baseW, baseH, currentZoom)
-        if (!settings.stabilizerMode.rustEisOn) {
+        if (eisPath() != EisPath.RUST) {
             val (left, top) = ZoomMath.centeredOrigin(
                 active.left, active.top, active.width(), active.height(), zoomW, zoomH
             )
@@ -2200,7 +2264,9 @@ class CameraEngine(
         }
         bump(stabEisResultCounts, eisResult)
         bump(stabOisResultCounts, oisResult)
-        if (!oisSamples.isNullOrEmpty()) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            !oisSamples.isNullOrEmpty()
+        ) {
             stabOisSampleFrames++
             stabOisSampleCount += oisSamples.size
             for (sample in oisSamples) {
@@ -2218,21 +2284,28 @@ class CameraEngine(
         // mode benar-benar terlihat, bukan vonis satu frame.
         if (stabEvidenceFrames < 15) return
 
-        val eisDesired = if (false) {
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-        } else {
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+        val path = eisPath()
+        val eisDesired: Int? = when {
+            path == EisPath.HAL ->
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            capabilities.eisOffSupported ->
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            else -> null
         }
-        val oisDesired = if (mode.oisOn) {
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-        } else {
+        val oisDesired: Int? = if (capabilities.oisOffSupported) {
             CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+        } else {
+            null
         }
-        val eisMatches = stabEisResultCounts[
-            eisDesired.toString()
-        ] ?: 0
-        val eisMismatches = stabEvidenceFrames -
-            eisMatches - (stabEisResultCounts["null"] ?: 0)
+        val eisMatches = eisDesired?.let {
+            stabEisResultCounts[it.toString()]
+        } ?: 0
+        val eisMismatches = if (eisDesired == null) {
+            0
+        } else {
+            stabEvidenceFrames - eisMatches -
+                (stabEisResultCounts["null"] ?: 0)
+        }
         val oisMatches = oisDesired?.let {
             stabOisResultCounts[it.toString()] ?: 0
         } ?: 0
@@ -2259,34 +2332,44 @@ class CameraEngine(
         val oisSession = "android.lens.opticalStabilizationMode" in
             sessionKeys
 
+        val pathPart = when (path) {
+            EisPath.HAL -> "HAL EIS"
+            EisPath.RUST -> "Rust EIS fallback"
+            EisPath.OFF -> "EIS off"
+            EisPath.UNAVAILABLE -> "EIS unavailable on this device"
+        }
         val eisPart = when {
+            eisDesired == null ->
+                "HAL EIS OFF not exposed by the HAL"
             eisMismatches > 0 ->
-                "EIS result mismatch $stabEisResultCounts"
+                "HAL EIS result mismatch $stabEisResultCounts"
             eisMatches > 0 ->
-                "EIS ${if (eisDesired == 0) "OFF" else "ON"} " +
+                "HAL EIS ${if (eisDesired == 0) "OFF" else "ON"} " +
                     "confirmed by the HAL $eisMatches/$stabEvidenceFrames"
             !capabilities.eisResultKeyExposed ->
-                "EIS ${if (eisDesired == 0) "OFF" else "ON"} requested " +
+                "HAL EIS ${if (eisDesired == 0) "OFF" else "ON"} requested " +
                     (if (eisSession) "session+request" else "request") +
                     "=$eisRequest, the HAL does not expose an EIS result"
             else ->
-                "EIS ${if (eisDesired == 0) "OFF" else "ON"} requested " +
+                "HAL EIS ${if (eisDesired == 0) "OFF" else "ON"} requested " +
                     "request=$eisRequest, result not reported by the HAL"
         }
         val oisPart = when {
             !capabilities.oisPresent ->
                 "OIS not detected"
+            !capabilities.oisOffSupported ->
+                "OIS OFF not exposed by the HAL, cannot disable from the app"
             oisMismatches > 0 ->
                 "OIS result mismatch $stabOisResultCounts"
             oisMatches > 0 ->
-                "OIS ${if (oisDesired == 0) "OFF" else "ON"} " +
-                    "confirmed by the HAL $oisMatches/$stabEvidenceFrames"
+                "OIS OFF confirmed by the HAL " +
+                    "$oisMatches/$stabEvidenceFrames"
             !capabilities.oisResultKeyExposed ->
-                "OIS requested " +
+                "OIS OFF requested " +
                     (if (oisSession) "session+request" else "request") +
                     "=$oisRequest, the HAL does not expose an OIS result"
             else ->
-                "OIS requested request=$oisRequest, " +
+                "OIS OFF requested request=$oisRequest, " +
                     "result not reported by the HAL"
         }
         val samplePart = if (stabOisSampleCount > 0) {
@@ -2301,14 +2384,17 @@ class CameraEngine(
 
         stabEvidenceSummaryText =
             "Stabilizer CaptureResult evidence: mode=${mode.label}, " +
-                "frame=$stabEvidenceFrames, EIS request=$eisRequest, " +
-                "EIS sessionKey=$eisSession, EIS result=" +
-                "$stabEisResultCounts, OIS request=$oisRequest, " +
+                "eisPath=$path, frame=$stabEvidenceFrames, " +
+                "HAL EIS request=$eisRequest, " +
+                "HAL EIS sessionKey=$eisSession, HAL EIS result=" +
+                "$stabEisResultCounts, oisRequested=" +
+                (if (capabilities.oisOffSupported) "off" else "not-exposed") +
+                ", OIS request=$oisRequest, " +
                 "OIS sessionKey=$oisSession, OIS result=" +
                 "$stabOisResultCounts, $samplePart"
         stabConfirmMode = mode
         stabConfirmFrames = 0
-        onStatus("Stabilizer: $eisPart; $oisPart; $samplePart")
+        onStatus("Stabilizer: $pathPart; $eisPart; $oisPart; $samplePart")
     }
 
     private fun applyRepeatingRequest(surfaces: List<Surface>) {
@@ -2395,31 +2481,13 @@ class CameraEngine(
             // Stabilizer eksplisit di session hanya bila HAL
             // mendaftarkannya sebagai session key. Di repeating
             // request di bawah selalu ditulis eksplisit.
-            if ("android.control.videoStabilizationMode" in sessionKeys) {
-                builder.set(
-                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                    if (false) {
-                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                    } else {
-                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-                    }
-                )
-            }
-            if ("android.lens.opticalStabilizationMode" in sessionKeys) {
-                if (settings.stabilizerMode.oisOn) {
-                    if (capabilities.oisPresent) {
-                        builder.set(
-                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-                        )
-                    }
-                } else {
-                    builder.set(
-                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
-                    )
-                }
-            }
+            writeStabilization(
+                builder,
+                videoKeyAllowed =
+                    "android.control.videoStabilizationMode" in sessionKeys,
+                opticalKeyAllowed =
+                    "android.lens.opticalStabilizationMode" in sessionKeys
+            )
             return
         }
         // Scene mode bisa menimpa stabilisasi dan 3A sekaligus menurut
@@ -2484,26 +2552,9 @@ class CameraEngine(
                 CaptureRequest.DISTORTION_CORRECTION_MODE_FAST
             )
         }
-        // HAL EIS always OFF (Rust EIS runs in-app); OIS follows mode.
-        builder.set(
-            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-            if (false) {
-                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-            } else {
-                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-            }
-        )
-        if (settings.stabilizerMode.oisOn) {
-            if (capabilities.oisPresent) builder.set(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-            )
-        } else {
-            builder.set(
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
-            )
-        }
+        // EIS only: HAL path when exposed, Rust fallback
+        // otherwise, OIS requested OFF and never ON.
+        writeStabilization(builder)
 
         builder.set(
             CaptureRequest.FLASH_MODE,
@@ -2513,22 +2564,9 @@ class CameraEngine(
                 CaptureRequest.FLASH_MODE_OFF
             }
         )
-        // Sampel OIS resmi hanya requested bila HAL membuka kunci
-        // request dan mode ON. Dump user tidak membuka kunci ini,
-        // jadi di perangkat itu none tebakan vendor; sampel
-        // yang HAL laporkan sendiri tetap dibaca sebagai bukti.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            CaptureRequest.STATISTICS_OIS_DATA_MODE_ON in
-            capabilities.oisDataModes &&
-            characteristics?.availableCaptureRequestKeys?.contains(
-                CaptureRequest.STATISTICS_OIS_DATA_MODE
-            ) == true
-        ) {
-            builder.set(
-                CaptureRequest.STATISTICS_OIS_DATA_MODE,
-                CaptureRequest.STATISTICS_OIS_DATA_MODE_ON
-            )
-        }
+        // OIS sample data is never requested. Samples the HAL
+        // reports on its own are still read as evidence that
+        // optical stabilization really stayed off.
 
         // fps: pilih range AE yang memuat target, atau yang terdekat.
         chooseFpsRange(effectiveFps())?.let {
@@ -2551,7 +2589,14 @@ class CameraEngine(
         )
         val tapPointSet = settings.tapFocusEnabled &&
             settings.tapFocusU >= 0f && settings.tapFocusV >= 0f
-        when {
+        // No manual focus in this HAL: write no AF mode and
+        // no focus distance at all. The panel labels it
+        // unsupported and the HAL default focus runs openly,
+        // never a fake manual slider or hidden autofocus
+        // state in the app model.
+        if (!capabilities.manualFocus) {
+            lastRequestedFocusDiopters = null
+        } else when {
             settings.landscapeFocus -> {
                 // LANDSCAPE toggle: user-chosen scenery focus,
                 // AF OFF at infinity in every request until the
@@ -3074,26 +3119,37 @@ class CameraEngine(
      * Encoder perangkat benar mendukung codec, ukuran, dan fps ini.
      * Dicek dari MediaCodecList, bukan ditebak dari nama perangkat.
      */
-    fun codecSupported(choice: VideoCodecChoice): Boolean {
-        return try {
-            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-            list.codecInfos.any { info ->
-                info.isEncoder && info.supportedTypes.any {
-                    it.equals(choice.mime, ignoreCase = true)
-                } && try {
-                    val caps = info.getCapabilitiesForType(choice.mime)
-                    val video = caps.videoCapabilities
-                    video != null && video.areSizeAndRateSupported(
-                        effectiveVideoSize().width,
-                        effectiveVideoSize().height,
-                        effectiveFps().toDouble()
-                    )
-                } catch (e: Exception) {
-                    false
-                }
-            }
-        } catch (e: Exception) {
-            choice == VideoCodecChoice.H264
+    private val codecSupportCache = mutableMapOf<String, Boolean>()
+
+    fun codecSupported(choice: VideoCodecChoice): Boolean =
+        codecSupported(
+            choice,
+            settings.videoSize.width,
+            settings.videoSize.height,
+            settings.fps
+        )
+
+    /**
+     * Real encoder support for one exact config, cached so
+     * UI refresh never rescans MediaCodecList. H.265 is
+     * only offered when this returns true for the selected
+     * resolution and frame rate.
+     */
+    fun codecSupported(
+        choice: VideoCodecChoice,
+        width: Int,
+        height: Int,
+        fps: Int
+    ): Boolean {
+        val key = "${choice.mime}/${width}x$height@$fps"
+        return codecSupportCache.getOrPut(key) {
+            EncoderProbe.supports(choice.mime, width, height, fps) ||
+                // H.264 is the universal baseline: if the probe
+                // itself cannot read the codec list, recording
+                // still attempts it and the prepare ladder
+                // reports honestly instead of refusing upfront.
+                (choice == VideoCodecChoice.H264 &&
+                    width <= 1920 && height <= 1080 && fps <= 30)
         }
     }
 
@@ -3372,10 +3428,24 @@ class CameraEngine(
         } else {
             listOf(VideoCodecChoice.H264)
         }
+        // Honest step-down ladder: selected config first,
+        // then lower fps, then 720p-class. A weak encoder
+        // rejecting 1080p60 or 4K lands on a config it can
+        // really prepare instead of a black screen or crash,
+        // and the status line says exactly what changed.
+        val configAttempts = RecordConfigLogic.attemptLadder(
+            settings.videoSize.width,
+            settings.videoSize.height,
+            settings.fps
+        )
         var lastPrepareError: Exception? = null
         var prepared = false
-        for (codec in codecAttempts) {
+        var preparedConfig: RecordConfig? = null
+        outer@ for (config in configAttempts) {
+          for (codec in codecAttempts) {
           try {
+            activeRecordSize = Size(config.width, config.height)
+            activeRecordFps = config.fps
             recorder = newRecorder().apply {
                 if (hasAudio) setAudioSource(MediaRecorder.AudioSource.MIC)
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
@@ -3388,9 +3458,13 @@ class CameraEngine(
                     }
                 )
                 if (hasAudio) setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setVideoSize(effectiveVideoSize().width, effectiveVideoSize().height)
-                setVideoFrameRate(effectiveFps())
-                setVideoEncodingBitRate(effectiveBitrateBps(codec))
+                setVideoSize(config.width, config.height)
+                setVideoFrameRate(config.fps)
+                setVideoEncodingBitRate(
+                    effectiveBitrateBpsFor(
+                        Size(config.width, config.height), codec
+                    )
+                )
                 if (hasAudio) {
                     setAudioEncodingBitRate(192_000)
                     setAudioSamplingRate(48_000)
@@ -3446,24 +3520,46 @@ class CameraEngine(
             }
             activeCodec = codec
             prepared = true
-            break
+            preparedConfig = config
+            break@outer
           } catch (e: Exception) {
             lastPrepareError = e
+            DebugLog.log(
+                "Encoder prepare rejected ${codec.label} " +
+                    "${config.width}x${config.height} ${config.fps}fps: " +
+                    e.message
+            )
             cleanupPendingRecording(deletePending = true)
             if (codec == VideoCodecChoice.HEVC) {
                 onStatus("H.265 rejected by the encoder, falling back to H.264")
             }
           }
+          }
         }
         if (!prepared) {
-            // Encoder, MediaStore, atau izin storage menolak: bersihkan
-            // pending supaya none entri galeri menggantung, jangan crash.
+            // Every ladder step rejected: clean pending state,
+            // say so honestly, never crash or fake recording.
+            activeRecordSize = null
+            activeRecordFps = null
             onStatus(
-                "Recording failed to start: ${lastPrepareError?.message}, " +
-                    "lower the resolution, frame rate, or bitrate"
+                "Recording failed to start: ${lastPrepareError?.message}. " +
+                    "The encoder rejected every fallback configuration"
             )
             onRecordingStateChanged(false)
             return false
+        }
+        val firstConfig = configAttempts.first()
+        if (preparedConfig != null && preparedConfig != firstConfig) {
+            onStatus(
+                "Encoder rejected ${firstConfig.width}x${firstConfig.height} " +
+                    "${firstConfig.fps}fps, recording at " +
+                    "${preparedConfig.width}x${preparedConfig.height} " +
+                    "${preparedConfig.fps}fps ${activeCodec.label}"
+            )
+            DebugLog.log(
+                "Recording stepped down from $firstConfig to " +
+                    "$preparedConfig ${activeCodec.label}"
+            )
         }
         if (!hasAudio) onStatus("No microphone permission, recording without audio")
         // Bukti geometri satu baris untuk audit gepeng: semua
@@ -3668,6 +3764,8 @@ class CameraEngine(
     }
 
     private fun cleanupPendingRecording(deletePending: Boolean) {
+        activeRecordSize = null
+        activeRecordFps = null
         logBridge?.let { bridge ->
             DebugLog.log(
                 "LOG bridge released, frames forwarded to the encoder=" +

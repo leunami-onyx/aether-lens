@@ -20,8 +20,8 @@ android {
         applicationId = "com.leunami.aetherlens"
         minSdk = 26
         targetSdk = 36
-        versionCode = 60
-        versionName = "1.0.2"
+        versionCode = 61
+        versionName = "1.0.3"
     }
 
     signingConfigs {
